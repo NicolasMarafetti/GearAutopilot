@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: Gear Autopilot
+## Notes: Shows your best next gear upgrade among GearQuest Forever's #1 picks, ranked by real stat gain.
+## Notes-frFR: Parmi les #1 de GearQuest Forever, indique l'objet qui rapporte le plus de points.
+## Author: Nicolas
+## Version: 0.2.6
+## IconTexture: Interface\AddOns\GearAutopilot\Logo
+## Dependencies: GearQuestForever
+## SavedVariables: GearAutopilotDB
+
+ObjectifPrincipal.lua

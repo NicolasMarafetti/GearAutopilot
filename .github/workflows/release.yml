@@ -1,0 +1,20 @@
+# Publie sur CurseForge à chaque tag (ex. : git tag v0.3.1 && git push --tags).
+# Il faut d'abord ajouter le secret CF_API_KEY dans les réglages du dépôt GitHub
+# (clé à créer sur https://legacy.curseforge.com/account/api-tokens).
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      CF_API_KEY: ${{ secrets.CF_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: BigWigsMods/packager@v2

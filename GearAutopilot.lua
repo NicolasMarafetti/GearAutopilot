@@ -1,22 +1,23 @@
--- Gear Autopilot (dossier ObjectifPrincipal)
+-- Gear Autopilot
 -- Prend le #1 de GearQuest Forever pour chaque emplacement, calcule le vrai
 -- gain en points (stats x poids de la spé, via GearQuest) par rapport à
 -- l'objet porté, et affiche dans une fenêtre au style GearQuest l'objet qui
 -- rapporte le plus.
 --
--- S'appuie sur des fonctions internes de GearQuest Forever (testé avec 1.4.8) :
---   GearQuest.Data:GetSlotsForClass, GetTopUpgradesForSlot, GetInventorySlots,
---   MakeSuffixTargetLink, EntrySuffixMatchesLink, ShowEntryItemTooltip
---   GearQuest.Compare:ScoreItemLinkStats
---   GearQuest.Log:BuildDetailLines, TrackHunt, Show, SelectHunt
+-- S'appuie sur des fonctions internes de GearQuest Forever (voir
+-- GQ_FUNCTIONS plus bas, testé avec TESTED_GQ_VERSION).
 
-local ADDON_NAME = ...
-local MAX_RETRIES = 4
+local ADDON_NAME, ns = ...
+local L = ns.L
+
+local TESTED_GQ_VERSION = "1.4.8"
+local MAX_RETRIES = 6
+local MAX_INFO_REFRESHES = 10
 
 -- Apparence reprise de GearQuest (Log.lua).
 local GQ_PATH = "Interface\\AddOns\\GearQuestForever\\"
 local PARCHMENT_TEXTURE = GQ_PATH .. "Textures\\GQ-Parchment.png"
-local PORTRAIT_TEXTURE = "Interface\\AddOns\\GearAutopilot\\Logo.png"
+local LOGO_TEXTURE = "Interface\\AddOns\\GearAutopilot\\Logo.png"
 local METAL_EDGE = "Interface\\Tooltips\\UI-Tooltip-Border"
 local GOLD = { 0.90, 0.75, 0.28 }
 local PANEL_BG = { 0.14, 0.10, 0.06, 1 }
@@ -30,73 +31,216 @@ local FRAME_HEIGHT = 540
 
 local getItemStats = (C_Item and C_Item.GetItemStats) or GetItemStats
 local getItemInfoInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+local getAddOnMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
 
 local state = {
     results = nil,
     pending = false,
     index = 1,
     message = nil,
+    infoRefreshes = 0,
 }
 local refreshScheduled = false
 local UI
+
+local function Print(text)
+    DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99Gear Autopilot|r : " .. text)
+end
+
+---------------------------------------------------------------------------
+-- Réglages
+---------------------------------------------------------------------------
+
+local DEFAULT_MINIMAP_ANGLE = 215
+
+local function DB()
+    GearAutopilotDB = GearAutopilotDB or {}
+    local db = GearAutopilotDB
+    db.minimap = db.minimap or {}
+    if db.minimap.angle == nil then
+        db.minimap.angle = DEFAULT_MINIMAP_ANGLE
+    end
+    if db.notify == nil then
+        db.notify = true
+    end
+    if db.tooltip == nil then
+        db.tooltip = true
+    end
+    return db
+end
 
 ---------------------------------------------------------------------------
 -- Accès à GearQuest
 ---------------------------------------------------------------------------
 
-local function SafeCall(fn, ...)
+-- Toutes les fonctions de GearQuest qu'on utilise. Les "required" sont
+-- indispensables : sans elles, la fenêtre affiche un message d'erreur.
+local GQ_FUNCTIONS = {
+    { nil, "GetEffectiveClass", required = true },
+    { "Data", "GetSlotsForClass", required = true },
+    { "Data", "GetTopUpgradesForSlot", required = true },
+    { "Data", "GetInventorySlots", required = true },
+    { "Compare", "ScoreItemLinkStats", required = true },
+    { nil, "GetSourceLabel" },
+    { nil, "TL" },
+    { "Data", "MakeSuffixTargetLink" },
+    { "Data", "EntrySuffixMatchesLink" },
+    { "Data", "ShowEntryItemTooltip" },
+    { "Data", "SlotLabel" },
+    { "Data", "ShownEntryName" },
+    { "Data", "GetEntryDisplayName" },
+    { "Data", "CanDualWield" },
+    { "Data", "SanitizeText" },
+    { "Data", "EntryListKey" },
+    { "Data", "LinkFromTooltipData" },
+    { "Equip", "IsItemDataCached" },
+    { "Log", "FilteredWeaponEntries" },
+    { "Log", "HeldOffHandEntries" },
+    { "Log", "GetActiveSlotListEntries" },
+    { "Log", "IsHuntRemoved" },
+    { "Log", "RemoveHunt" },
+    { "Log", "TrackHunt" },
+    { "Log", "SelectHunt" },
+    { "Log", "Show" },
+    { "Log", "BuildDetailLines" },
+}
+
+local function FunctionName(part, method)
+    return (part and (part .. ":") or "GearQuest:") .. method
+end
+
+local function HasGQ(part, method)
+    local gq = _G.GearQuest
+    local owner = gq and (part and gq[part] or gq)
+    return type(owner) == "table" and type(owner[method]) == "function"
+end
+
+-- Erreurs des appels à GearQuest : gardées pour /autopilot status. Après le
+-- chargement, la première erreur est signalée une fois dans le chat.
+local errors, errorOrder = {}, {}
+local warmedUp = false
+local errorHintShown = false
+
+local function NoteError(name, message)
+    if not errors[name] then
+        errorOrder[#errorOrder + 1] = name
+    end
+    errors[name] = tostring(message)
+    if warmedUp and not errorHintShown then
+        errorHintShown = true
+        Print(L["A GearQuest call failed (%s). Type /autopilot status and send the result to the author."]:format(name))
+    end
+end
+
+-- Appelle GearQuest[part]:method(...) sans jamais propager d'erreur.
+local function GQCall(part, method, ...)
+    local gq = _G.GearQuest
+    local owner = gq and (part and gq[part] or gq)
+    local fn = type(owner) == "table" and owner[method]
     if type(fn) ~= "function" then
         return nil
     end
-    local ok, a, b = pcall(fn, ...)
+    local ok, a, b = pcall(fn, owner, ...)
     if ok then
         return a, b
     end
+    NoteError(FunctionName(part, method), a)
     return nil
+end
+
+-- GearQuest.TL est une fonction simple (pas une méthode).
+local function TL(text)
+    local gq = _G.GearQuest
+    if gq and type(gq.TL) == "function" then
+        local ok, result = pcall(gq.TL, text)
+        if ok and type(result) == "string" then
+            return result
+        end
+        if not ok then
+            NoteError("GearQuest.TL", result)
+        end
+    end
+    return text
+end
+
+local function MissingFunctions()
+    local missing = {}
+    for _, f in ipairs(GQ_FUNCTIONS) do
+        if not HasGQ(f[1], f[2]) then
+            missing[#missing + 1] = FunctionName(f[1], f[2])
+        end
+    end
+    return missing
+end
+
+local function GQVersion()
+    local gq = _G.GearQuest
+    return (gq and gq.VERSION) or (getAddOnMetadata and getAddOnMetadata("GearQuestForever", "Version")) or "?"
 end
 
 local function GetGQ()
     local gq = _G.GearQuest
     if not gq or not gq.Data or not gq.Compare then
-        return nil, "GearQuest Forever n'est pas chargé."
+        return nil, L["GearQuest Forever is not loaded."]
     end
-    local needed = {
-        { gq.Data, "GetSlotsForClass" },
-        { gq.Data, "GetTopUpgradesForSlot" },
-        { gq.Data, "GetInventorySlots" },
-        { gq.Compare, "ScoreItemLinkStats" },
-        { gq, "GetEffectiveClass" },
-    }
-    for _, pair in ipairs(needed) do
-        if type(pair[1][pair[2]]) ~= "function" then
-            return nil, "GearQuest a changé (fonction " .. pair[2] .. " introuvable). Il faut mettre à jour Gear Autopilot."
+    for _, f in ipairs(GQ_FUNCTIONS) do
+        if f.required and not HasGQ(f[1], f[2]) then
+            return nil, L["GearQuest has changed (function %s not found). Gear Autopilot needs an update."]:format(f[2])
         end
     end
     return gq
 end
 
+-- Une fois après la connexion : prévient si GearQuest a changé.
+local function CheckCompatibility()
+    if not _G.GearQuest then
+        return
+    end
+    local missing = MissingFunctions()
+    if #missing > 0 then
+        Print(L["GearQuest %s may not work with this version of Gear Autopilot (tested with %s). Missing: %s. Type /autopilot status for details."]
+            :format(GQVersion(), TESTED_GQ_VERSION, table.concat(missing, ", ")))
+    end
+end
+
 local function FormatNumber(value)
     local text = string.format("%.1f", value)
-    return (text:gsub("%.", ","))
+    if ns.IsFrench() then
+        text = text:gsub("%.", ",")
+    end
+    return text
 end
 
-local function TargetLink(gq, entry)
-    local link = SafeCall(gq.Data.MakeSuffixTargetLink, gq.Data, entry)
-    return link or ("item:" .. entry.itemId)
+local function TargetLink(entry)
+    return GQCall("Data", "MakeSuffixTargetLink", entry) or ("item:" .. entry.itemId)
 end
 
-local function IsCached(gq, itemId)
-    if gq.Equip and gq.Equip.IsItemDataCached then
-        return SafeCall(gq.Equip.IsItemDataCached, gq.Equip, itemId) == true
+local function IsCached(itemId)
+    if HasGQ("Equip", "IsItemDataCached") then
+        return GQCall("Equip", "IsItemDataCached", itemId) == true
     end
     return GetItemInfo(itemId) ~= nil
 end
 
-local function Score(gq, link, slotName)
+-- Les points d'un objet ne changent qu'avec la spé ou le niveau : on les garde
+-- jusqu'au prochain calcul complet (utile pour les info-bulles). Un score de
+-- 0 n'est pas gardé : l'objet n'est peut-être pas encore chargé.
+local scoreCache = {}
+
+local function Score(link, slotName)
     if not link then
         return 0
     end
-    return SafeCall(gq.Compare.ScoreItemLinkStats, gq.Compare, link, slotName) or 0
+    local key = slotName .. "|" .. link
+    local cached = scoreCache[key]
+    if cached then
+        return cached
+    end
+    local score = GQCall("Compare", "ScoreItemLinkStats", link, slotName) or 0
+    if score > 0 then
+        scoreCache[key] = score
+    end
+    return score
 end
 
 local function IsTwoHand(itemIdOrLink)
@@ -107,13 +251,14 @@ local function IsTwoHand(itemIdOrLink)
     return equipLoc == "INVTYPE_2HWEAPON"
 end
 
-local function IsWorn(gq, entry, invSlots)
+local function IsWorn(entry, invSlots)
+    local canMatch = HasGQ("Data", "EntrySuffixMatchesLink")
     for _, invSlot in ipairs(invSlots) do
         local link = GetInventoryItemLink("player", invSlot)
         if link then
             local same
-            if gq.Data.EntrySuffixMatchesLink then
-                same = SafeCall(gq.Data.EntrySuffixMatchesLink, gq.Data, entry, link)
+            if canMatch then
+                same = GQCall("Data", "EntrySuffixMatchesLink", entry, link)
             else
                 same = tonumber(link:match("item:(%d+)")) == entry.itemId
             end
@@ -125,21 +270,27 @@ local function IsWorn(gq, entry, invSlots)
     return false
 end
 
-local function SlotLabel(gq, slotName)
-    local label = gq and SafeCall(gq.Data.SlotLabel, gq.Data, slotName)
+local function SlotLabel(slotName)
+    local label = GQCall("Data", "SlotLabel", slotName)
     if type(label) == "string" and label ~= "" then
         return label
     end
     return slotName
 end
 
-local function ItemName(gq, entry, link)
+local function ItemName(entry, link)
     local name = GetItemInfo(link)
     if name then
         return name
     end
-    name = gq and (SafeCall(gq.Data.ShownEntryName, gq.Data, entry) or SafeCall(gq.Data.GetEntryDisplayName, gq.Data, entry))
-    return name or GetItemInfo(entry.itemId) or ("Objet " .. entry.itemId)
+    name = GQCall("Data", "ShownEntryName", entry) or GQCall("Data", "GetEntryDisplayName", entry)
+    return name or GetItemInfo(entry.itemId) or L["Item %d"]:format(entry.itemId)
+end
+
+-- Lien cliquable dans le chat (couleur de qualité), ou le nom à défaut.
+local function ItemChatLink(entry, link)
+    local _, chatLink = GetItemInfo(link)
+    return chatLink or ("[" .. ItemName(entry, link) .. "]")
 end
 
 ---------------------------------------------------------------------------
@@ -149,35 +300,31 @@ end
 -- La liste de GearQuest pour un emplacement, dans l'ordre de son onglet
 -- "Active" : armes fusionnées (une et deux mains), main gauche tenue, et la
 -- liste filtrée (objets déjà obtenus ou cachés exclus) pour le reste.
-local function SlotEntries(gq, slotName)
-    local log = gq.Log
+local function SlotEntries(slotName)
     local list
-    if log then
-        if slotName == "MainHand" then
-            list = SafeCall(log.FilteredWeaponEntries, log)
-        elseif slotName == "SecondaryHand" then
-            list = SafeCall(log.HeldOffHandEntries, log)
-        else
-            list = SafeCall(log.GetActiveSlotListEntries, log, slotName)
-        end
+    if slotName == "MainHand" then
+        list = GQCall("Log", "FilteredWeaponEntries")
+    elseif slotName == "SecondaryHand" then
+        list = GQCall("Log", "HeldOffHandEntries")
+    else
+        list = GQCall("Log", "GetActiveSlotListEntries", slotName)
     end
     if type(list) ~= "table" then
-        list = SafeCall(gq.Data.GetTopUpgradesForSlot, gq.Data, slotName, 5)
+        list = GQCall("Data", "GetTopUpgradesForSlot", slotName, 5)
     end
     return type(list) == "table" and list or {}
 end
 
-local function IsRemoved(gq, entry)
-    return gq.Log and SafeCall(gq.Log.IsHuntRemoved, gq.Log, entry) == true
+local function IsRemoved(entry)
+    return GQCall("Log", "IsHuntRemoved", entry) == true
 end
-
 
 -- Le joueur porte-t-il deux armes ? GearQuest dit si la classe/spé le peut,
 -- et on vérifie qu'il a bien appris Ambidextrie (sort 674, niveau 10 pour un
 -- voleur, 20 pour un chasseur ou un guerrier).
 local DUAL_WIELD_SPELL = 674
-local function UsesDualWield(gq)
-    if SafeCall(gq.Data.CanDualWield, gq.Data) ~= true then
+local function UsesDualWield()
+    if GQCall("Data", "CanDualWield") ~= true then
         return false
     end
     if IsPlayerSpell then
@@ -213,11 +360,11 @@ end
 -- Chaque place peut donc donner son propre objectif.
 local MULTI_PLACE_DEPTH = 6
 
-local function EvaluateMultiPlace(gq, list, places, fits, results)
+local function EvaluateMultiPlace(list, places, fits, results)
     local pending = false
     for _, place in ipairs(places) do
         place.link = GetInventoryItemLink("player", place.inv)
-        place.score = Score(gq, place.link, place.scoreSlot)
+        place.score = Score(place.link, place.scoreSlot)
         place.free = true
     end
     local allInv = {}
@@ -233,17 +380,17 @@ local function EvaluateMultiPlace(gq, list, places, fits, results)
         if looked >= MULTI_PLACE_DEPTH then
             break
         end
-        if entry.itemId and not IsRemoved(gq, entry) and not IsWorn(gq, entry, allInv) then
+        if entry.itemId and not IsRemoved(entry) and not IsWorn(entry, allInv) then
             looked = looked + 1
-            local targetLink = TargetLink(gq, entry)
-            if not IsCached(gq, entry.itemId) and Score(gq, targetLink, places[1].scoreSlot) <= 0 then
+            local targetLink = TargetLink(entry)
+            if not IsCached(entry.itemId) and Score(targetLink, places[1].scoreSlot) <= 0 then
                 pending = true
             else
                 local allowed = fits(entry)
                 if allowed.two then
                     -- 2) Première arme à deux mains : on la garde de côté.
                     if not twoHand and places[2] then
-                        local gain = Score(gq, targetLink, "MainHand") - places[1].score - places[2].score
+                        local gain = Score(targetLink, "MainHand") - places[1].score - places[2].score
                         twoHand = {
                             slotName = "MainHand",
                             entry = entry,
@@ -256,7 +403,7 @@ local function EvaluateMultiPlace(gq, list, places, fits, results)
                     local best, bestGain
                     for _, place in ipairs(places) do
                         if place.free and allowed[place.inv] then
-                            local gain = Score(gq, targetLink, place.scoreSlot) - place.score
+                            local gain = Score(targetLink, place.scoreSlot) - place.score
                             if not bestGain or gain > bestGain then
                                 best, bestGain = place, gain
                             end
@@ -292,18 +439,25 @@ local function EvaluateMultiPlace(gq, list, places, fits, results)
     return pending
 end
 
-local function Evaluate(gq)
-    local classFile = SafeCall(gq.GetEffectiveClass, gq)
+local classSlots = {}
+
+local function Evaluate()
+    local classFile = GQCall(nil, "GetEffectiveClass")
     if not classFile then
         return {}, false
     end
-    local slots = SafeCall(gq.Data.GetSlotsForClass, gq.Data, classFile) or {}
+    local slots = GQCall("Data", "GetSlotsForClass", classFile) or {}
     local results = {}
     local pending = false
-    local dualWield = UsesDualWield(gq)
+    local dualWield = UsesDualWield()
+
+    classSlots = {}
+    for _, slotName in ipairs(slots) do
+        classSlots[slotName] = true
+    end
 
     for _, slotName in ipairs(slots) do
-        local invSlots = SafeCall(gq.Data.GetInventorySlots, gq.Data, slotName) or {}
+        local invSlots = GQCall("Data", "GetInventorySlots", slotName) or {}
 
         if slotName == "SecondaryHand" and dualWield then
             -- Pour qui porte deux armes, la main gauche est traitée avec la
@@ -316,7 +470,7 @@ local function Evaluate(gq)
             local fits = function(entry)
                 return HandsFor(entry.itemId)
             end
-            if EvaluateMultiPlace(gq, SlotEntries(gq, slotName), places, fits, results) then
+            if EvaluateMultiPlace(SlotEntries(slotName), places, fits, results) then
                 pending = true
             end
         elseif #invSlots > 1 then
@@ -331,7 +485,7 @@ local function Evaluate(gq)
                 end
                 return all
             end
-            if EvaluateMultiPlace(gq, SlotEntries(gq, slotName), places, fits, results) then
+            if EvaluateMultiPlace(SlotEntries(slotName), places, fits, results) then
                 pending = true
             end
         else
@@ -339,9 +493,9 @@ local function Evaluate(gq)
             -- GearQuest, sans ceux que tu as retirés. Si tu le portes déjà,
             -- l'emplacement est fait.
             local top
-            for _, entry in ipairs(SlotEntries(gq, slotName)) do
-                if entry.itemId and not IsRemoved(gq, entry) then
-                    if not IsWorn(gq, entry, invSlots) then
+            for _, entry in ipairs(SlotEntries(slotName)) do
+                if entry.itemId and not IsRemoved(entry) then
+                    if not IsWorn(entry, invSlots) then
                         top = entry
                     end
                     break
@@ -349,9 +503,9 @@ local function Evaluate(gq)
             end
 
             if top then
-                local targetLink = TargetLink(gq, top)
-                local targetScore = Score(gq, targetLink, slotName)
-                if targetScore <= 0 and not IsCached(gq, top.itemId) then
+                local targetLink = TargetLink(top)
+                local targetScore = Score(targetLink, slotName)
+                if targetScore <= 0 and not IsCached(top.itemId) then
                     pending = true
                 else
                     local baseScore, baseLinks, skip = 0, {}, false
@@ -360,13 +514,13 @@ local function Evaluate(gq)
                     if slotName == "MainHand" and IsTwoHand(top.itemId) then
                         -- Arme à deux mains : remplace main droite + main gauche.
                         local offLink = GetInventoryItemLink("player", 17)
-                        baseScore = Score(gq, mainHandLink, "MainHand") + Score(gq, offLink, "SecondaryHand")
+                        baseScore = Score(mainHandLink, "MainHand") + Score(offLink, "SecondaryHand")
                         baseLinks = { mainHandLink, offLink }
                     elseif slotName == "SecondaryHand" and IsTwoHand(mainHandLink) then
                         skip = true
                     else
                         local link = invSlots[1] and GetInventoryItemLink("player", invSlots[1])
-                        baseScore = Score(gq, link, slotName)
+                        baseScore = Score(link, slotName)
                         baseLinks = { link }
                     end
 
@@ -443,33 +597,29 @@ local function StatDiffLines(targetLink, baseLinks)
 end
 
 -- Le texte "comment l'obtenir" de GearQuest, tel qu'il l'affiche dans son journal.
-local function DescriptionText(gq, entry)
-    if gq.Log and gq.Log.BuildDetailLines then
-        local lines = SafeCall(gq.Log.BuildDetailLines, gq.Log, entry)
-        if type(lines) == "table" and #lines > 0 then
-            local parts = {}
-            for i = 1, #lines do
-                local line = lines[i]
-                if type(line) == "string" then
-                    if i == 1 and gq.TL then
-                        line = SafeCall(gq.TL, line) or line
-                    end
-                    parts[#parts + 1] = line
+local function DescriptionText(entry)
+    local lines = GQCall("Log", "BuildDetailLines", entry)
+    if type(lines) == "table" and #lines > 0 then
+        local parts = {}
+        for i = 1, #lines do
+            local line = lines[i]
+            if type(line) == "string" then
+                if i == 1 then
+                    line = TL(line)
                 end
+                parts[#parts + 1] = line
             end
-            local text = table.concat(parts, "\n"):gsub("^\n+", "")
-            if gq.Data.SanitizeText then
-                text = SafeCall(gq.Data.SanitizeText, gq.Data, text) or text
-            end
-            if text ~= "" then
-                return text
-            end
+        end
+        local text = table.concat(parts, "\n"):gsub("^\n+", "")
+        text = GQCall("Data", "SanitizeText", text) or text
+        if text ~= "" then
+            return text
         end
     end
     -- Repli : source brute.
     local parts = {}
-    if type(entry.sourceType) == "string" and gq.GetSourceLabel then
-        parts[#parts + 1] = SafeCall(gq.GetSourceLabel, gq, entry.sourceType)
+    if type(entry.sourceType) == "string" then
+        parts[#parts + 1] = GQCall(nil, "GetSourceLabel", entry.sourceType)
     end
     for _, field in ipairs({ "npc", "questName", "profession", "zone" }) do
         if type(entry[field]) == "string" and entry[field] ~= "" then
@@ -484,6 +634,13 @@ local function IsTracked(entry)
     local id = entry and entry.id
     local record = id and type(db) == "table" and type(db.hunts) == "table" and db.hunts[id]
     return type(record) == "table" and (record.status == "tracked" or record.status == "active")
+end
+
+local function OpenInGearQuest(result)
+    if result and result.entry and result.entry.id then
+        GQCall("Log", "Show")
+        GQCall("Log", "SelectHunt", result.entry.id, true, result.entry)
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -552,15 +709,12 @@ local function SetupChrome(frame)
     -- Titre doré, comme GearQuest.
     local titleContainer = Region(frame.TitleContainer)
     local title = (titleContainer and Region(titleContainer.TitleText)) or Region(frame.TitleText) or Region(_G[name .. "TitleText"])
-    if title then
-        title:SetText("Gear Autopilot")
-        title:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
-    else
+    if not title then
         title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         title:SetPoint("TOP", 0, -8)
-        title:SetText("Gear Autopilot")
-        title:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
     end
+    title:SetText("Gear Autopilot")
+    title:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
 
     -- Portrait : le logo Gear Autopilot.
     local portraitContainer = Region(frame.PortraitContainer)
@@ -579,7 +733,7 @@ local function SetupChrome(frame)
                 pcall(portrait.RemoveMaskTexture, portrait, mask)
             end
         end
-        portrait:SetTexture(PORTRAIT_TEXTURE)
+        portrait:SetTexture(LOGO_TEXTURE)
         pcall(portrait.SetTexCoord, portrait, 0, 1, 0, 1)
         for _, mask in ipairs(masks) do
             pcall(portrait.AddMaskTexture, portrait, mask)
@@ -625,8 +779,7 @@ local function CreateRewardButton(parent)
         if not self.result then
             return
         end
-        local gq = _G.GearQuest
-        local shown = gq and gq.Data and SafeCall(gq.Data.ShowEntryItemTooltip, gq.Data, GameTooltip, self, self.result.entry, "ANCHOR_RIGHT")
+        local shown = GQCall("Data", "ShowEntryItemTooltip", GameTooltip, self, self.result.entry, "ANCHOR_RIGHT")
         if not GameTooltip:IsShown() or shown == false then
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:SetHyperlink(self.result.targetLink)
@@ -673,27 +826,52 @@ local function NavButton(parent, kind)
     return b
 end
 
-local Render, Refresh
+-- Position de la fenêtre, gardée dans GearAutopilotDB.
+local function ApplyPosition(frame)
+    frame:ClearAllPoints()
+    local pos = DB().pos
+    if type(pos) == "table" and pos[1] then
+        frame:SetPoint(pos[1], UIParent, pos[2] or pos[1], pos[3] or 0, pos[4] or 0)
+    else
+        frame:SetPoint("CENTER", UIParent, "CENTER", 220, 0)
+    end
+end
+
+local function SavePosition(frame)
+    local point, _, relativePoint, x, y = frame:GetPoint(1)
+    if point then
+        DB().pos = { point, relativePoint, x, y }
+    end
+end
+
+local Render, Refresh, SetGlow
 
 local function BuildUI()
     if UI then
         return UI
     end
 
-    local ok, frame = pcall(CreateFrame, "Frame", "ObjectifPrincipalFrame", UIParent, "PortraitFrameTemplate")
+    local ok, frame = pcall(CreateFrame, "Frame", "GearAutopilotFrame", UIParent, "PortraitFrameTemplate")
     if not ok or not frame then
-        frame = CreateFrame("Frame", "ObjectifPrincipalFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+        frame = CreateFrame("Frame", "GearAutopilotFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
         ApplyMetalEdge(frame, 16)
         CreateFrame("Button", nil, frame, "UIPanelCloseButton"):SetPoint("TOPRIGHT", -6, 1)
     end
     frame:SetSize(FRAME_WIDTH, FRAME_HEIGHT)
-    frame:SetPoint("CENTER", UIParent, "CENTER", 220, 0)
     frame:SetClampedToScreen(true)
     frame:SetMovable(true)
     frame:EnableMouse(true)
     frame:RegisterForDrag("LeftButton")
     frame:SetScript("OnDragStart", frame.StartMoving)
-    frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+    frame:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        -- La position est gardée par l'add-on, pas par le cache du jeu.
+        if self.SetUserPlaced then
+            pcall(self.SetUserPlaced, self, false)
+        end
+        SavePosition(self)
+    end)
+    ApplyPosition(frame)
     frame:SetFrameStrata("HIGH")
     frame:Hide()
     tinsert(UISpecialFrames, frame:GetName())
@@ -727,7 +905,7 @@ local function BuildUI()
     ApplyMetalEdge(detailBg, 12)
     frame.detailBg = detailBg
 
-    local scroll = CreateFrame("ScrollFrame", "ObjectifPrincipalScroll", detailBg, "UIPanelScrollFrameTemplate")
+    local scroll = CreateFrame("ScrollFrame", "GearAutopilotScroll", detailBg, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", detailBg, "TOPLEFT", 4, -6)
     scroll:SetPoint("BOTTOMRIGHT", detailBg, "BOTTOMRIGHT", -28, 6)
     local child = CreateFrame("Frame", nil, scroll)
@@ -755,27 +933,27 @@ local function BuildUI()
     frame.rankBox:EnableMouse(true)
     frame.rankBox:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Points gagnés")
-        GameTooltip:AddLine("Stats de l'objet × poids de ta spé dans GearQuest, moins les points de l'objet que tu portes.", 1, 1, 1, true)
+        GameTooltip:SetText(L["Points gained"])
+        GameTooltip:AddLine(L["Item stats × your spec's weights in GearQuest, minus the points of the item you wear."], 1, 1, 1, true)
         GameTooltip:Show()
     end)
     frame.rankBox:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
 
-    frame.gainHeader = CreateHeader(child, "GAIN")
+    frame.gainHeader = CreateHeader(child, L["GAIN"])
     frame.gainHeader:SetPoint("TOPLEFT", frame.rankBox, "BOTTOMLEFT", 0, -14)
     frame.gainBody = CreateBody(child)
     frame.gainBody:SetPoint("TOPLEFT", frame.gainHeader, "BOTTOMLEFT", 0, -6)
     frame.gainBody:SetWidth(textWidth)
 
-    frame.descHeader = CreateHeader(child, "DESCRIPTION")
+    frame.descHeader = CreateHeader(child, L["DESCRIPTION"])
     frame.descHeader:SetPoint("TOPLEFT", frame.gainBody, "BOTTOMLEFT", 0, -14)
     frame.descBody = CreateBody(child)
     frame.descBody:SetPoint("TOPLEFT", frame.descHeader, "BOTTOMLEFT", 0, -6)
     frame.descBody:SetWidth(textWidth)
 
-    frame.rewardHeader = CreateHeader(child, "RÉCOMPENSE")
+    frame.rewardHeader = CreateHeader(child, L["REWARD"])
     frame.rewardHeader:SetPoint("TOPLEFT", frame.descBody, "BOTTOMLEFT", 0, -14)
     frame.reward = CreateRewardButton(child)
     frame.reward:SetPoint("TOPLEFT", frame.rewardHeader, "BOTTOMLEFT", 0, -8)
@@ -791,15 +969,14 @@ local function BuildUI()
     frame.empty:SetWidth(textWidth)
 
     -- Boutons du bas.
-    frame.trackBtn = CreateFrame("Button", "ObjectifPrincipalTrackButton", frame, "UIPanelButtonTemplate")
+    frame.trackBtn = CreateFrame("Button", "GearAutopilotTrackButton", frame, "UIPanelButtonTemplate")
     frame.trackBtn:SetSize(100, 22)
     frame.trackBtn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 14, 12)
-    frame.trackBtn:SetText("Suivre")
+    frame.trackBtn:SetText(L["Track"])
     frame.trackBtn:SetScript("OnClick", function()
         local result = state.results and state.results[state.index]
-        local gq = _G.GearQuest
-        if result and gq and gq.Log and result.entry.id then
-            SafeCall(gq.Log.TrackHunt, gq.Log, result.entry.id)
+        if result and result.entry.id then
+            GQCall("Log", "TrackHunt", result.entry.id)
             Render()
         end
     end)
@@ -807,18 +984,17 @@ local function BuildUI()
     -- Retirer : même fonction que le bouton "Remove" de GearQuest. L'objet
     -- est ajouté à la liste des objets retirés de GearQuest, et on passe au
     -- suivant de sa liste. Pour le remettre : bouton "Restore" dans GearQuest.
-    frame.removeBtn = CreateFrame("Button", "ObjectifPrincipalRemoveButton", frame, "UIPanelButtonTemplate")
+    frame.removeBtn = CreateFrame("Button", "GearAutopilotRemoveButton", frame, "UIPanelButtonTemplate")
     frame.removeBtn:SetSize(96, 22)
     frame.removeBtn:SetPoint("LEFT", frame.trackBtn, "RIGHT", 4, 0)
-    frame.removeBtn:SetText("Retirer")
+    frame.removeBtn:SetText(L["Remove"])
     frame.removeBtn:SetScript("OnClick", function()
         local result = state.results and state.results[state.index]
-        local gq = _G.GearQuest
-        if not (result and gq and gq.Log and gq.Log.RemoveHunt) then
+        if not (result and HasGQ("Log", "RemoveHunt")) then
             return
         end
         local index = state.index
-        SafeCall(gq.Log.RemoveHunt, gq.Log, result.entry)
+        GQCall("Log", "RemoveHunt", result.entry)
         Refresh()
         -- Reste à la même position dans la liste des objectifs.
         state.index = math.max(1, math.min(index, #(state.results or {})))
@@ -826,29 +1002,26 @@ local function BuildUI()
     end)
     frame.removeBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Retirer")
-        GameTooltip:AddLine("L'objectif sera retiré (comme « Remove » dans GearQuest). Tu peux le remettre avec « Restore » dans GearQuest.", 1, 1, 1, true)
+        GameTooltip:SetText(L["Remove"])
+        GameTooltip:AddLine(L["The objective is removed, like “Remove” in GearQuest. You can bring it back with “Restore” in GearQuest."], 1, 1, 1, true)
         GameTooltip:Show()
     end)
     frame.removeBtn:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
 
-    frame.openBtn = CreateFrame("Button", "ObjectifPrincipalOpenButton", frame, "UIPanelButtonTemplate")
+    frame.openBtn = CreateFrame("Button", "GearAutopilotOpenButton", frame, "UIPanelButtonTemplate")
     frame.openBtn:SetSize(170, 22)
     frame.openBtn:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -14, 12)
-    frame.openBtn:SetText("Voir dans GearQuest")
+    frame.openBtn:SetText(L["Open in GearQuest"])
     frame.openBtn:SetScript("OnClick", function()
-        local result = state.results and state.results[state.index]
-        local gq = _G.GearQuest
-        if result and gq and gq.Log then
-            SafeCall(gq.Log.Show, gq.Log)
-            SafeCall(gq.Log.SelectHunt, gq.Log, result.entry.id, true, result.entry)
-        end
+        OpenInGearQuest(state.results and state.results[state.index])
     end)
 
     frame:SetScript("OnShow", function()
         state.index = 1
+        state.infoRefreshes = 0
+        SetGlow(false)
         Refresh()
     end)
 
@@ -886,7 +1059,6 @@ Render = function()
     if not frame or not frame:IsShown() then
         return
     end
-    local gq = _G.GearQuest
     local results = state.results or {}
     local count = #results
 
@@ -899,16 +1071,16 @@ Render = function()
         frame.openBtn:Disable()
         if state.message then
             frame.navText:SetText("")
-            frame.title:SetText("GEARQUEST INTROUVABLE")
+            frame.title:SetText(L["GEARQUEST NOT FOUND"])
             frame.empty:SetText(state.message)
         elseif state.pending then
-            frame.navText:SetText("Chargement…")
-            frame.title:SetText("CHARGEMENT")
-            frame.empty:SetText("Les objets recommandés par GearQuest sont en cours de chargement. La fenêtre se met à jour toute seule.")
+            frame.navText:SetText(L["Loading…"])
+            frame.title:SetText(L["LOADING"])
+            frame.empty:SetText(L["GearQuest's recommended items are loading. The window updates by itself."])
         else
-            frame.navText:SetText("Aucun objectif")
-            frame.title:SetText("TOUT EST À JOUR")
-            frame.empty:SetText("Tu portes déjà le #1 de GearQuest partout, ou aucun #1 n'est meilleur que ton équipement actuel.")
+            frame.navText:SetText(L["No objective"])
+            frame.title:SetText(L["ALL UP TO DATE"])
+            frame.empty:SetText(L["You already wear GearQuest's #1 everywhere, or no #1 beats your current gear."])
         end
         FitChildHeight(frame, frame.empty)
         return
@@ -921,15 +1093,15 @@ Render = function()
     frame.prev:SetEnabled(state.index > 1)
     frame.next:SetEnabled(state.index < count)
     if state.index == 1 then
-        frame.navText:SetText("Objectif principal (1 / " .. count .. ")")
+        frame.navText:SetText(L["Main objective (1 / %d)"]:format(count))
     else
-        frame.navText:SetText("Objectif " .. state.index .. " / " .. count)
+        frame.navText:SetText(L["Objective %d / %d"]:format(state.index, count))
     end
 
     SetDetailShown(frame, true)
-    frame.title:SetText(ItemName(gq, entry, result.targetLink):upper())
+    frame.title:SetText(ItemName(entry, result.targetLink):upper())
 
-    frame.rankBox.text:SetText(SlotLabel(gq, result.slotName) .. "  ·  |cffffd100+" .. FormatNumber(result.gain) .. " pts|r")
+    frame.rankBox.text:SetText(SlotLabel(result.slotName) .. "  ·  |cffffd100+" .. FormatNumber(result.gain) .. " pts|r")
     frame.rankBox:SetWidth((frame.rankBox.text:GetStringWidth() or 120) + 16)
 
     -- Gain : ce qu'il remplace, puis les stats gagnées et perdues.
@@ -942,25 +1114,26 @@ Render = function()
     end
     local gainLines = {}
     if #replaced > 0 then
-        gainLines[1] = "Remplace : " .. table.concat(replaced, " + ")
+        gainLines[1] = L["Replaces: %s"]:format(table.concat(replaced, " + "))
     else
-        gainLines[1] = "Emplacement vide"
+        gainLines[1] = L["Empty slot"]
     end
     local statLines = StatDiffLines(result.targetLink, result.baseLinks)
-    if #statLines == 0 then
-        statLines[1] = "(stats en cours de chargement)"
+    local statsLoading = #statLines == 0
+    if statsLoading then
+        statLines[1] = L["(stats loading)"]
     end
     for _, line in ipairs(statLines) do
         gainLines[#gainLines + 1] = line
     end
     frame.gainBody:SetText(table.concat(gainLines, "\n"))
 
-    frame.descBody:SetText(gq and DescriptionText(gq, entry) or "")
+    frame.descBody:SetText(DescriptionText(entry))
 
     -- Récompense : icône + nom, bordure à la couleur de la qualité.
     local reward = frame.reward
     reward.result = result
-    reward.name:SetText(ItemName(gq, entry, result.targetLink))
+    reward.name:SetText(ItemName(entry, result.targetLink))
     local icon = (GetItemIcon and GetItemIcon(entry.itemId))
         or (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(entry.itemId))
     reward.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
@@ -974,18 +1147,18 @@ Render = function()
     end
 
     if type(entry.proc) == "string" and entry.proc ~= "" then
-        frame.note:SetText("Effet spécial non compté dans les points :\n" .. entry.proc)
+        frame.note:SetText(L["Special effect not counted in the points:"] .. "\n" .. TL(entry.proc))
     else
         frame.note:SetText("")
     end
 
     local tracked = IsTracked(entry)
-    frame.trackBtn:SetText(tracked and "Suivi" or "Suivre")
-    frame.trackBtn:SetEnabled(not tracked and entry.id ~= nil and gq and gq.Log and gq.Log.TrackHunt ~= nil)
-    frame.removeBtn:SetEnabled(gq and gq.Log and gq.Log.RemoveHunt ~= nil and gq.Data.EntryListKey ~= nil)
-    frame.openBtn:SetEnabled(gq and gq.Log and gq.Log.SelectHunt ~= nil and entry.id ~= nil)
+    frame.trackBtn:SetText(tracked and L["Tracked"] or L["Track"])
+    frame.trackBtn:SetEnabled(not tracked and entry.id ~= nil and HasGQ("Log", "TrackHunt"))
+    frame.removeBtn:SetEnabled(HasGQ("Log", "RemoveHunt") and HasGQ("Data", "EntryListKey"))
+    frame.openBtn:SetEnabled(HasGQ("Log", "SelectHunt") and entry.id ~= nil)
 
-    state.incomplete = GetItemInfo(result.targetLink) == nil or statLines[1] == "(stats en cours de chargement)"
+    state.incomplete = GetItemInfo(result.targetLink) == nil or statsLoading
     for i = 1, #result.baseLinks do
         if result.baseLinks[i] and not GetItemInfo(result.baseLinks[i]) then
             state.incomplete = true
@@ -1000,55 +1173,35 @@ Render = function()
 end
 
 ---------------------------------------------------------------------------
--- Rafraîchissement
+-- Icône de la minimap (LibDBIcon si un autre add-on la charge, sinon un
+-- bouton maison) et objet LibDataBroker pour les barres d'infos.
 ---------------------------------------------------------------------------
 
-Refresh = function(attempt)
-    attempt = attempt or 1
-    local gq, err = GetGQ()
-    if not gq then
-        state.results, state.pending, state.message = {}, false, err
-        Render()
-        return
-    end
-    state.message = nil
+local minimapButton
+local usingDBIcon = false
+local ldbObject
+local glowing = false
 
-    local previous = state.results and state.results[state.index]
-    local results, pending = Evaluate(gq)
-    state.results, state.pending = results, pending
-
-    -- Garde l'objet affiché s'il est toujours dans la liste.
-    state.index = 1
-    if previous then
-        for i, result in ipairs(results) do
-            if result.targetLink == previous.targetLink and result.slotName == previous.slotName then
-                state.index = i
-                break
-            end
-        end
-    end
-    Render()
-
-    if pending and attempt < MAX_RETRIES then
-        C_Timer.After(1.5, function()
-            if UI and UI:IsShown() then
-                Refresh(attempt + 1)
-            end
-        end)
-    end
+local function ResultKey(result)
+    return result and (result.slotName .. ":" .. result.targetLink) or nil
 end
 
-local function ScheduleRefresh(delay)
-    if refreshScheduled or not (UI and UI:IsShown()) then
-        return
-    end
-    refreshScheduled = true
-    C_Timer.After(delay or 1, function()
-        refreshScheduled = false
-        if UI and UI:IsShown() then
-            Refresh()
+local function FillLauncherTooltip(tooltip)
+    tooltip:AddLine("Gear Autopilot")
+    local best = state.results and state.results[1]
+    if best then
+        tooltip:AddLine(L["Objective: %s (+%s pts)"]:format(ItemName(best.entry, best.targetLink), FormatNumber(best.gain)), 1, 0.82, 0)
+        if glowing then
+            tooltip:AddLine(L["New objective!"], 0.2, 1, 0.2)
         end
-    end)
+    elseif state.results then
+        tooltip:AddLine(L["No upgrade right now."], 0.7, 0.7, 0.7)
+    end
+    tooltip:AddLine(L["Click: open / close the window"], 1, 1, 1)
+    tooltip:AddLine(L["Right-click: main objective in GearQuest"], 1, 1, 1)
+    if not usingDBIcon then
+        tooltip:AddLine(L["Drag: move the icon"], 1, 1, 1)
+    end
 end
 
 local function Toggle()
@@ -1060,30 +1213,71 @@ local function Toggle()
     end
 end
 
-
----------------------------------------------------------------------------
--- Icône autour de la minimap
----------------------------------------------------------------------------
-
-local LOGO_TEXTURE = "Interface\\AddOns\\GearAutopilot\\Logo.png"
-local DEFAULT_MINIMAP_ANGLE = 215
-local minimapButton
-
-local function MinimapDB()
-    GearAutopilotDB = GearAutopilotDB or {}
-    GearAutopilotDB.minimap = GearAutopilotDB.minimap or {}
-    local db = GearAutopilotDB.minimap
-    if db.angle == nil then
-        db.angle = DEFAULT_MINIMAP_ANGLE
+local function OnLauncherClick(button)
+    if button == "RightButton" then
+        local best = state.results and state.results[1]
+        if best then
+            SetGlow(false)
+            OpenInGearQuest(best)
+            return
+        end
     end
-    return db
+    Toggle()
+end
+
+local function UpdateLauncherText()
+    if not ldbObject then
+        return
+    end
+    local best = state.results and state.results[1]
+    if best then
+        ldbObject.text = "+" .. FormatNumber(best.gain) .. " pts"
+    elseif state.results then
+        ldbObject.text = L["Up to date"]
+    else
+        ldbObject.text = "Gear Autopilot"
+    end
+end
+
+-- Halo qui pulse autour de l'icône quand un nouvel objectif apparaît.
+SetGlow = function(on)
+    glowing = on and true or false
+    local button = minimapButton
+    if not button then
+        return
+    end
+    if not button.gearAutopilotGlow then
+        if not on then
+            return
+        end
+        local glow = button:CreateTexture(nil, "OVERLAY", nil, 7)
+        glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+        glow:SetBlendMode("ADD")
+        glow:SetVertexColor(0.3, 1, 0.3)
+        glow:SetSize(58, 58)
+        glow:SetPoint("CENTER", button, "CENTER", 0, 0)
+        local anim = glow:CreateAnimationGroup()
+        anim:SetLooping("BOUNCE")
+        local fade = anim:CreateAnimation("Alpha")
+        fade:SetFromAlpha(1)
+        fade:SetToAlpha(0.25)
+        fade:SetDuration(0.8)
+        button.gearAutopilotGlow = glow
+        button.gearAutopilotGlowAnim = anim
+    end
+    button.gearAutopilotGlow:SetShown(glowing)
+    if glowing then
+        button.gearAutopilotGlowAnim:Play()
+    else
+        button.gearAutopilotGlowAnim:Stop()
+    end
 end
 
 local function PlaceMinimapButton()
-    if not minimapButton then
+    if not minimapButton or usingDBIcon then
         return
     end
-    local angle = math.rad(MinimapDB().angle)
+    local angle = math.rad(DB().minimap.angle)
     local radius = (Minimap:GetWidth() / 2) + 5
     minimapButton:ClearAllPoints()
     minimapButton:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
@@ -1126,8 +1320,8 @@ local function CreateMinimapButton()
 
     button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     button:RegisterForDrag("LeftButton")
-    button:SetScript("OnClick", function()
-        Toggle()
+    button:SetScript("OnClick", function(_, mouseButton)
+        OnLauncherClick(mouseButton)
     end)
     button:SetScript("OnDragStart", function(self)
         self:LockHighlight()
@@ -1135,7 +1329,7 @@ local function CreateMinimapButton()
             local mx, my = Minimap:GetCenter()
             local px, py = GetCursorPosition()
             local scale = Minimap:GetEffectiveScale()
-            MinimapDB().angle = math.deg(math.atan2(py / scale - my, px / scale - mx))
+            DB().minimap.angle = math.deg(math.atan2(py / scale - my, px / scale - mx))
             PlaceMinimapButton()
         end)
     end)
@@ -1145,14 +1339,7 @@ local function CreateMinimapButton()
     end)
     button:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:SetText("Gear Autopilot")
-        local best = state.results and state.results[1]
-        if best then
-            GameTooltip:AddLine("Objectif : " .. ItemName(_G.GearQuest, best.entry, best.targetLink)
-                .. " (+" .. FormatNumber(best.gain) .. " pts)", 1, 0.82, 0)
-        end
-        GameTooltip:AddLine("Clic : ouvrir / fermer la fenêtre", 1, 1, 1)
-        GameTooltip:AddLine("Glisser : déplacer l'icône", 1, 1, 1)
+        FillLauncherTooltip(GameTooltip)
         GameTooltip:Show()
     end)
     button:SetScript("OnLeave", function()
@@ -1161,47 +1348,456 @@ local function CreateMinimapButton()
 
     minimapButton = button
     PlaceMinimapButton()
-    button:SetShown(not MinimapDB().hide)
+    button:SetShown(not DB().minimap.hide)
+end
+
+local function GetLib(name)
+    local libStub = _G.LibStub
+    if not libStub then
+        return nil
+    end
+    local ok, lib = pcall(libStub, name, true)
+    return ok and lib or nil
+end
+
+local function SetupLauncher()
+    local ldb = GetLib("LibDataBroker-1.1")
+    if ldb and not ldbObject then
+        local ok, object = pcall(ldb.NewDataObject, ldb, "GearAutopilot", {
+            type = "data source",
+            label = "Gear Autopilot",
+            text = "Gear Autopilot",
+            icon = LOGO_TEXTURE,
+            OnClick = function(_, mouseButton)
+                OnLauncherClick(mouseButton)
+            end,
+            OnTooltipShow = function(tooltip)
+                FillLauncherTooltip(tooltip)
+            end,
+        })
+        ldbObject = ok and object or nil
+    end
+
+    local dbIcon = ldbObject and GetLib("LibDBIcon-1.0")
+    if dbIcon and pcall(dbIcon.Register, dbIcon, "GearAutopilot", ldbObject, DB().minimap) then
+        usingDBIcon = true
+        if dbIcon.GetMinimapButton then
+            minimapButton = dbIcon:GetMinimapButton("GearAutopilot")
+        end
+    else
+        CreateMinimapButton()
+    end
+    UpdateLauncherText()
 end
 
 local function ToggleMinimapButton()
-    local db = MinimapDB()
+    local db = DB().minimap
     db.hide = not db.hide
-    if minimapButton then
+    local dbIcon = usingDBIcon and GetLib("LibDBIcon-1.0")
+    if dbIcon then
+        if db.hide then
+            dbIcon:Hide("GearAutopilot")
+        else
+            dbIcon:Show("GearAutopilot")
+        end
+    elseif minimapButton then
         minimapButton:SetShown(not db.hide)
     end
-    DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99Gear Autopilot|r : icône de la minimap "
-        .. (db.hide and "masquée (/autopilot minimap pour la remettre)." or "affichée."))
+    Print(db.hide and L["Minimap icon hidden (/autopilot minimap to bring it back)."] or L["Minimap icon shown."])
 end
 
-SLASH_OBJECTIFPRINCIPAL1 = "/objectif"
-SLASH_OBJECTIFPRINCIPAL2 = "/obj"
-SLASH_OBJECTIFPRINCIPAL3 = "/autopilot"
-SlashCmdList.OBJECTIFPRINCIPAL = function(msg)
-    msg = strtrim((msg or ""):lower())
-    if msg == "minimap" then
-        ToggleMinimapButton()
-    else
-        Toggle()
+---------------------------------------------------------------------------
+-- Rafraîchissement (aussi fenêtre fermée, pour l'icône et les alertes)
+---------------------------------------------------------------------------
+
+local function Announce(best)
+    SetGlow(true)
+    if DB().notify then
+        Print(L["New main objective: %s (+%s pts, %s)."]:format(
+            ItemChatLink(best.entry, best.targetLink), FormatNumber(best.gain), SlotLabel(best.slotName)))
     end
 end
+
+-- Compare le nouvel objectif principal au précédent. Le premier calcul après
+-- la connexion sert de point de départ, sans alerte.
+local function CheckNewObjective()
+    if state.pending or state.message then
+        return
+    end
+    local best = state.results and state.results[1]
+    local key = ResultKey(best)
+    if not state.baselined then
+        state.baselined = true
+        state.bestKey = key
+        return
+    end
+    if key and key ~= state.bestKey then
+        state.bestKey = key
+        -- Pas d'alerte si la fenêtre est ouverte : le joueur la voit déjà.
+        if not (UI and UI:IsShown()) then
+            Announce(best)
+        end
+    elseif not key then
+        state.bestKey = nil
+        SetGlow(false)
+    end
+end
+
+Refresh = function(attempt, chain)
+    if not attempt then
+        -- Nouveau calcul : les essais en attente d'un calcul précédent s'arrêtent.
+        attempt = 1
+        state.chain = (state.chain or 0) + 1
+        chain = state.chain
+    end
+    local gq, err = GetGQ()
+    if not gq then
+        state.results, state.pending, state.message = {}, false, err
+        Render()
+        UpdateLauncherText()
+        return
+    end
+    state.message = nil
+    if attempt == 1 then
+        scoreCache = {}
+    end
+
+    local previous = state.results and state.results[state.index]
+    local results, pending = Evaluate()
+    state.results, state.pending = results, pending
+
+    -- Garde l'objet affiché s'il est toujours dans la liste.
+    state.index = 1
+    if previous then
+        for i, result in ipairs(results) do
+            if result.targetLink == previous.targetLink and result.slotName == previous.slotName then
+                state.index = i
+                break
+            end
+        end
+    end
+    Render()
+    UpdateLauncherText()
+    CheckNewObjective()
+
+    if pending and attempt < MAX_RETRIES then
+        C_Timer.After(1.5, function()
+            if chain == state.chain then
+                Refresh(attempt + 1, chain)
+            end
+        end)
+    end
+end
+
+local function ScheduleRefresh(delay)
+    if refreshScheduled then
+        return
+    end
+    refreshScheduled = true
+    C_Timer.After(delay or 1, function()
+        refreshScheduled = false
+        Refresh()
+    end)
+end
+
+---------------------------------------------------------------------------
+-- Gain dans les info-bulles des objets
+---------------------------------------------------------------------------
+
+local EQUIP_LOC_SLOT = {
+    INVTYPE_HEAD = "Head",
+    INVTYPE_NECK = "Neck",
+    INVTYPE_SHOULDER = "Shoulder",
+    INVTYPE_CLOAK = "Back",
+    INVTYPE_CHEST = "Chest",
+    INVTYPE_ROBE = "Chest",
+    INVTYPE_WRIST = "Wrist",
+    INVTYPE_HAND = "Hands",
+    INVTYPE_WAIST = "Waist",
+    INVTYPE_LEGS = "Legs",
+    INVTYPE_FEET = "Feet",
+    INVTYPE_FINGER = "Finger",
+    INVTYPE_TRINKET = "Trinket",
+    INVTYPE_WEAPON = "MainHand",
+    INVTYPE_WEAPONMAINHAND = "MainHand",
+    INVTYPE_2HWEAPON = "MainHand",
+    INVTYPE_SHIELD = "SecondaryHand",
+    INVTYPE_WEAPONOFFHAND = "SecondaryHand",
+    INVTYPE_HOLDABLE = "SecondaryHand",
+    INVTYPE_RANGED = "Ranged",
+    INVTYPE_RANGEDRIGHT = "Ranged",
+    INVTYPE_THROWN = "Ranged",
+    INVTYPE_RELIC = "Ranged",
+}
+
+-- Points gagnés si on équipait cet objet à la place de ce qu'on porte (même
+-- logique que la fenêtre). nil si ça n'a pas de sens.
+local function GainForLink(link)
+    local _, _, _, equipLoc = getItemInfoInstant(link)
+    local slotName = equipLoc and EQUIP_LOC_SLOT[equipLoc]
+    if not slotName or (next(classSlots) and not classSlots[slotName]) then
+        return nil
+    end
+    local mainHand = GetInventoryItemLink("player", 16)
+
+    if equipLoc == "INVTYPE_2HWEAPON" then
+        if link == mainHand then
+            return nil
+        end
+        local score = Score(link, "MainHand")
+        if score <= 0 then
+            return nil
+        end
+        return score - Score(mainHand, "MainHand") - Score(GetInventoryItemLink("player", 17), "SecondaryHand")
+    end
+
+    local places
+    if slotName == "Finger" then
+        places = { { 11, "Finger" }, { 12, "Finger" } }
+    elseif slotName == "Trinket" then
+        places = { { 13, "Trinket" }, { 14, "Trinket" } }
+    elseif equipLoc == "INVTYPE_WEAPON" and UsesDualWield() then
+        places = { { 16, "MainHand" }, { 17, "SecondaryHand" } }
+    elseif slotName == "SecondaryHand" then
+        if IsTwoHand(mainHand) then
+            return nil
+        end
+        places = { { 17, "SecondaryHand" } }
+    else
+        local inv = (GQCall("Data", "GetInventorySlots", slotName) or {})[1]
+        if not inv then
+            return nil
+        end
+        places = { { inv, slotName } }
+    end
+
+    local best
+    for _, place in ipairs(places) do
+        local worn = GetInventoryItemLink("player", place[1])
+        if worn == link then
+            return nil -- c'est l'objet porté
+        end
+        local score = Score(link, place[2])
+        if score <= 0 then
+            return nil
+        end
+        local gain = score - Score(worn, place[2])
+        if not best or gain > best then
+            best = gain
+        end
+    end
+    return best
+end
+
+-- Une ligne rouge (mauvaise classe, type d'armure ou d'arme non maîtrisé...)
+-- veut dire que le joueur ne peut pas porter l'objet. Le niveau requis ne
+-- compte pas : l'objet reste un objectif pour plus tard.
+local LEVEL_PATTERN
+if type(ITEM_MIN_LEVEL) == "string" then
+    LEVEL_PATTERN = "^" .. ITEM_MIN_LEVEL:gsub("[%(%)%.%+%-%*%?%[%]%^%$]", "%%%0"):gsub("%%d", "%%d+") .. "$"
+end
+
+local function IsRed(fontString)
+    if not fontString or not fontString:IsShown() then
+        return false
+    end
+    local text = fontString:GetText()
+    if not text or text == "" then
+        return false
+    end
+    local r, g, b = fontString:GetTextColor()
+    if not (r and r > 0.9 and g < 0.2 and b < 0.2) then
+        return false
+    end
+    return not (LEVEL_PATTERN and text:match(LEVEL_PATTERN))
+end
+
+local function TooltipSaysUnusable(tooltip)
+    local name = tooltip:GetName()
+    if not name or not tooltip.NumLines then
+        return false
+    end
+    for i = 2, tooltip:NumLines() do
+        if IsRed(_G[name .. "TextLeft" .. i]) or IsRed(_G[name .. "TextRight" .. i]) then
+            return true
+        end
+    end
+    return false
+end
+
+local function AddGainLine(tooltip, link)
+    if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then
+        return
+    end
+    if tooltip.gearAutopilotDone or not DB().tooltip then
+        return
+    end
+    if type(link) ~= "string" or link == "" or not getItemInfoInstant or not GetGQ() then
+        return
+    end
+    local gain = GainForLink(link)
+    if not gain or TooltipSaysUnusable(tooltip) then
+        return
+    end
+    tooltip.gearAutopilotDone = true
+    local text
+    if gain > 0.05 then
+        text = "|cff20ff20+" .. FormatNumber(gain) .. " pts|r"
+    elseif gain < -0.05 then
+        text = "|cffff4040-" .. FormatNumber(-gain) .. " pts|r"
+    else
+        text = "|cffaaaaaa0 pts|r"
+    end
+    tooltip:AddDoubleLine("|cff33ff99Gear Autopilot|r", text)
+end
+
+local function HookTooltips()
+    for _, tip in ipairs({ GameTooltip, ItemRefTooltip }) do
+        if tip and tip.HookScript then
+            tip:HookScript("OnTooltipCleared", function(self)
+                self.gearAutopilotDone = nil
+            end)
+        end
+    end
+
+    if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
+        TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
+            if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then
+                return
+            end
+            local link = GQCall("Data", "LinkFromTooltipData", data)
+            if not link and tooltip.GetItem then
+                local _, itemLink = tooltip:GetItem()
+                link = itemLink
+            end
+            AddGainLine(tooltip, link)
+        end)
+        return
+    end
+
+    for _, tip in ipairs({ GameTooltip, ItemRefTooltip }) do
+        if tip and tip.HookScript then
+            pcall(tip.HookScript, tip, "OnTooltipSetItem", function(self)
+                local _, link = self:GetItem()
+                AddGainLine(self, link)
+            end)
+        end
+    end
+end
+
+---------------------------------------------------------------------------
+-- Commandes
+---------------------------------------------------------------------------
+
+local function ResetPosition()
+    DB().pos = nil
+    if UI then
+        ApplyPosition(UI)
+    end
+    Print(L["Window position reset."])
+end
+
+local function ShowStatus()
+    local version = getAddOnMetadata and getAddOnMetadata(ADDON_NAME, "Version") or "?"
+    Print(L["Gear Autopilot version: %s"]:format(version))
+    Print(L["GearQuest version: %s (tested with %s)"]:format(GQVersion(), TESTED_GQ_VERSION))
+    local missing = MissingFunctions()
+    if #missing == 0 then
+        Print(L["All GearQuest functions found."])
+    else
+        Print(L["Missing GearQuest functions: %s"]:format(table.concat(missing, ", ")))
+    end
+    if #errorOrder == 0 then
+        Print(L["No error."])
+    else
+        Print(L["Errors:"])
+        for _, name in ipairs(errorOrder) do
+            DEFAULT_CHAT_FRAME:AddMessage("  " .. name .. " : " .. errors[name])
+        end
+    end
+    local db = DB()
+    Print(L["Upgrade alerts: %s · Tooltip gain: %s"]:format(db.notify and L["on"] or L["off"], db.tooltip and L["on"] or L["off"]))
+end
+
+local function ShowHelp()
+    Print(L["Commands:"])
+    for _, line in ipairs({
+        L["/autopilot: open or close the window"],
+        L["/autopilot minimap: hide or show the minimap icon"],
+        L["/autopilot alerts: chat alert when the main objective changes"],
+        L["/autopilot tooltip: points gained in item tooltips"],
+        L["/autopilot reset: put the window back in the middle"],
+        L["/autopilot status: versions and errors, to report a bug"],
+    }) do
+        DEFAULT_CHAT_FRAME:AddMessage("  " .. line)
+    end
+end
+
+SLASH_GEARAUTOPILOT1 = "/autopilot"
+SLASH_GEARAUTOPILOT2 = "/gearautopilot"
+SLASH_GEARAUTOPILOT3 = "/objectif"
+SlashCmdList.GEARAUTOPILOT = function(msg)
+    msg = strtrim((msg or ""):lower())
+    if msg == "" then
+        Toggle()
+    elseif msg == "minimap" then
+        ToggleMinimapButton()
+    elseif msg == "alerts" or msg == "alertes" or msg == "notify" then
+        local db = DB()
+        db.notify = not db.notify
+        Print(db.notify and L["Upgrade alerts on."] or L["Upgrade alerts off."])
+    elseif msg == "tooltip" or msg == "infobulle" then
+        local db = DB()
+        db.tooltip = not db.tooltip
+        Print(db.tooltip and L["Gain in item tooltips on."] or L["Gain in item tooltips off."])
+    elseif msg == "reset" then
+        ResetPosition()
+    elseif msg == "status" or msg == "statut" then
+        ShowStatus()
+    else
+        ShowHelp()
+    end
+end
+
+---------------------------------------------------------------------------
+-- Événements
+---------------------------------------------------------------------------
 
 local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 events:RegisterEvent("PLAYER_LEVEL_UP")
 events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+-- Changement de talents ou de spé : les poids de GearQuest changent.
+for _, event in ipairs({ "CHARACTER_POINTS_CHANGED", "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED" }) do
+    pcall(events.RegisterEvent, events, event)
+end
 events:SetScript("OnEvent", function(_, event)
+    if event ~= "GET_ITEM_INFO_RECEIVED" then
+        state.infoRefreshes = 0
+    end
     if event == "PLAYER_LOGIN" then
-        CreateMinimapButton()
+        SetupLauncher()
+        HookTooltips()
+        -- GearQuest finit de se préparer après la connexion.
+        C_Timer.After(5, function()
+            Refresh()
+        end)
+        C_Timer.After(6, CheckCompatibility)
+        C_Timer.After(30, function()
+            warmedUp = true
+        end)
     elseif event == "PLAYER_LEVEL_UP" then
         -- GearQuest recalcule ses listes au changement de niveau.
         ScheduleRefresh(4)
     elseif event == "PLAYER_EQUIPMENT_CHANGED" then
         ScheduleRefresh(1)
     elseif event == "GET_ITEM_INFO_RECEIVED" then
-        if state.pending or state.incomplete then
+        if (state.pending or state.incomplete) and state.infoRefreshes < MAX_INFO_REFRESHES then
+            state.infoRefreshes = state.infoRefreshes + 1
             ScheduleRefresh(1.5)
         end
+    else
+        ScheduleRefresh(2)
     end
 end)

@@ -1,0 +1,10 @@
+package-as: GearAutopilot
+
+ignore:
+  - README.md
+  - dist
+  - .github
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown

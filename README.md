@@ -1,0 +1,43 @@
+# Gear Autopilot
+
+**Your next upgrade, already picked.**
+
+GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one step further: it compares each slot's #1 pick with what you are wearing, works out the real gain in points (item stats × your spec's stat weights in GearQuest), and shows the one upgrade worth the most.
+
+## Features
+
+- A window in the GearQuest style: the item, the stats you gain and lose, and where to get it
+- ◀ ▶ to browse the next upgrades, ranked by gain
+- **Track**, **Remove** and **Open in GearQuest** buttons
+- **Alerts**: when your main objective changes, a chat message and a glowing minimap icon
+- **Item tooltips**: the points you would gain by equipping any item you hover
+- Minimap icon (LibDBIcon supported) and a LibDataBroker feed for info bars
+- Follows GearQuest's Active list: items you removed in GearQuest are skipped
+- Rings, trinkets and dual-wield weapons: each of the two places gets its own objective
+- Two-handers are compared to main hand + off hand
+- English and French
+
+Procs and "Use:" effects are not counted in the points.
+
+## Commands
+
+| Command | |
+|---|---|
+| `/autopilot` | open or close the window (also `/gearautopilot`, `/objectif`) |
+| `/autopilot minimap` | hide or show the minimap icon |
+| `/autopilot alerts` | turn the chat alert on or off |
+| `/autopilot tooltip` | turn the tooltip gain on or off |
+| `/autopilot reset` | put the window back in the middle |
+| `/autopilot status` | versions and errors, to report a bug |
+
+Minimap icon: left-click opens the window, right-click opens the main objective in GearQuest.
+
+## Requirements
+
+[GearQuest Forever](https://www.curseforge.com/wow/addons/gearquest-forever). Not affiliated with GearQuest.
+
+Made for WoW: Forever.
+
+---
+
+**Français** : Gear Autopilot compare le #1 de GearQuest Forever pour chaque emplacement à ce que tu portes, calcule le vrai gain en points et t'indique l'amélioration qui rapporte le plus. L'interface est en français quand GearQuest (ou le jeu) est en français.

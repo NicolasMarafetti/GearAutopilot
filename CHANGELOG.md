@@ -6,7 +6,8 @@
   - mana and health per 5 sec gave 0 (Shard of the Splithooves, Theka's Last Breath... were never picked);
   - crit and hit chance counted as rating with a per-percent weight: 14 and 10 times too many points (Cleansed Vilebranch Icon: +44.7 instead of 12.85);
   - dodge, parry, block, defense and resistances gave 0.
-- The GAIN section shows the percent next to a rating (+7 Critical Strike Rating (0.5 %)).
+- Defense is counted in defense points, as the game gives it and as GearQuest scores it (it was divided by 1.5).
+- The GAIN section shows, on the right of each stat gained or lost, the points it brings or costs; the column adds up to the gain. It also shows the percent next to a rating (+7 Critical Strike Rating (0.5 %)).
 - `/autopilot status` lists the stats the game gave that Gear Autopilot does not know yet.
 - Quest chains: an item is skipped while a quest of its chain needs a higher level than yours (Shard of the Splithooves: Heroes of Old needs level 45, but Petty Squabbles, the first quest, needs level 50). Needs QuestieDB (installed with Questie). `/autopilot status` says whether it is found.
 - When the objective is not GearQuest's #1, the window says why, item by item: removed, already worn, quest chain level, no better than what you wear, objective of the other ring or trinket place, two-hander against two weapons.

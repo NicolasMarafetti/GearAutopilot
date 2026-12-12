@@ -239,14 +239,16 @@ local scoreCache = {}
 -- l'esquive, la parade et le blocage, et compte le critique et le toucher en
 -- score (7 pour 0,5 %) avec un poids prévu pour des pourcentages.
 
--- Points de score pour 1 % (ou 1 point de défense) au niveau 60. Mesurés en
--- jeu : critique 14, toucher 10, esquive 12. Les autres suivent la même table.
+-- Points de score pour 1 % au niveau 60. Mesurés en jeu : critique 14,
+-- toucher 10, esquive 12. Les autres suivent la même table. La défense n'y est
+-- pas : le jeu la donne déjà en points de défense, comme le catalogue
+-- (Fingerbreaker Stamp : 6 dans le jeu et dans GearQuest).
 local RATING_PER_UNIT = {
     crit = 14, spellCrit = 14,
     hit = 10, spellHit = 8,
     haste = 10, spellHaste = 10,
     dodge = 12, parry = 15, blockRating = 5,
-    defense = 1.5, expertise = 2.5,
+    expertise = 2.5,
 }
 
 -- Clés de GetItemStats (sans ITEM_MOD_ ni _SHORT) -> clés du catalogue.
@@ -408,9 +410,18 @@ local ARMOR_SLOTS = {
     Hands = true, Waist = true, Legs = true, Feet = true,
 }
 
--- Les stats de l'objet en clés du catalogue (pourcentages, points de défense).
-local function CatalogRow(link)
-    local row = {}
+-- Les stats d'un objet en clés du catalogue (pourcentages, points de
+-- défense), chacune avec la clé du jeu qui l'a donnée. Une même stat peut
+-- revenir sous deux noms (mêlée, distance) : on garde la plus grande.
+-- others : les stats du jeu qui ne comptent pas (inconnues ou sans poids).
+local function CatalogEntries(link)
+    local byKey, others = {}, {}
+    local function add(catKey, amount, source, value)
+        local current = byKey[catKey]
+        if not current or math.abs(amount) > math.abs(current.amount) then
+            byKey[catKey] = { amount = amount, source = source, value = value }
+        end
+    end
     if getItemStats then
         local ok, stats = pcall(getItemStats, link)
         if ok and type(stats) == "table" then
@@ -419,90 +430,99 @@ local function CatalogRow(link)
                     local key = CatalogKey(apiKey)
                     if key == "spellPower" then
                         -- "Dégâts et soins des sorts" : soins et dégâts, comme le catalogue.
-                        row.heal = math.max(row.heal or 0, value)
-                        row.damageDone = math.max(row.damageDone or 0, value)
+                        add("heal", value, apiKey, value)
+                        add("damageDone", value, apiKey, value)
                     elseif key then
-                        local amount = value / (RATING_PER_UNIT[key] or 1)
-                        -- Le même effet peut revenir sous deux noms (mêlée, distance) :
-                        -- on garde le plus grand.
-                        if not row[key] or math.abs(amount) > math.abs(row[key]) then
-                            row[key] = amount
-                        end
+                        add(key, value / (RATING_PER_UNIT[key] or 1), apiKey, value)
+                    elseif not apiKey:find("SOCKET", 1, true) then
+                        others[apiKey] = value
                     end
                 end
             end
         end
     end
     for key, amount in pairs(TooltipExtras(link)) do
-        if row[key] == nil then
-            row[key] = amount
+        if not byKey[key] then
+            byKey[key] = { amount = amount, source = "GA_TOOLTIP_" .. key, value = amount }
         end
     end
-    return row
+    return byKey, others
 end
 
--- CustomSpec.lua Fold + StatScore.
-local FOLD_INTO = { spellHit = "hit", spellCrit = "crit", spellHaste = "haste" }
+-- CustomSpec.lua Fold : ces stats prennent le poids d'une autre.
+local FOLD_INTO = { spellHit = "hit", spellCrit = "crit", spellHaste = "haste", damageDone = "sp" }
 
-local function StatPoints(row, weights)
-    local out = {}
-    for key, value in pairs(row) do
-        if key ~= "dps" then
-            out[key] = value
-        end
-    end
-    for src, dst in pairs(FOLD_INTO) do
-        if out[src] then
-            out[dst] = (out[dst] or 0) + out[src]
-            out[src] = nil
-        end
-    end
-    local damage = out.damageDone
-    out.damageDone = nil
-    if damage and damage ~= 0 then
-        out.sp = (out.sp or 0) + damage
-    end
-    if out.heal and not out.sp then
-        out.sp_from_heal = math.max(out.sp_from_heal or 0, out.heal / 3)
-    end
-    local total = 0
-    for key, value in pairs(out) do
-        local weight = weights[key]
-        if type(weight) == "number" and weight ~= 0 then
-            total = total + value * weight
-        end
-    end
-    return total
-end
-
--- CustomSpec.lua ScorePiece, sans les procs.
-local function CatalogScore(link, slotName, itemId)
-    local row = CatalogRow(link)
-    if not next(row) then
+-- Les points de chaque stat de l'objet, avec les règles du catalogue
+-- (CustomSpec.lua Fold, StatScore, ScorePiece, sans les procs). Leur somme
+-- est le score de l'objet. parts[clé du jeu] = { value = valeur du jeu,
+-- points = points }. nil si le jeu ne donne aucune stat reconnue.
+local function ItemParts(link, slotName, itemId)
+    local byKey, others = CatalogEntries(link)
+    if not next(byKey) then
         return nil
     end
     local spec = SpecWeights()
-    local total = StatPoints(row, spec.weights)
+    local function weightOf(key)
+        local weight = spec.weights[key]
+        return type(weight) == "number" and weight or 0
+    end
+    local multiplier = 1
     if ARMOR_SLOTS[slotName] and spec.armorClass then
         local subclass = GQCall("Equip", "GetItemArmorSubclass", itemId)
         if subclass then
-            total = total * (spec.armorClass[subclass] or 1)
+            multiplier = spec.armorClass[subclass] or 1
         end
     end
-    local weaponWeight = spec.dps or 0
-    if slotName == "Ranged" then
-        weaponWeight = spec.dpsRanged or weaponWeight
-    end
-    if row.dps and row.dps > 0 then
-        total = total + row.dps * weaponWeight
-        if spec.speed ~= 0 and slotName ~= "Ranged" and slotName ~= "SecondaryHand" then
-            local gq = _G.GearQuest
-            local facts = gq and gq.Data and type(gq.Data.itemStats) == "table" and gq.Data.itemStats[itemId]
-            local speed = type(facts) == "table" and facts.spd
-            if type(speed) == "number" then
-                total = total + spec.speed * speed
+    -- Des soins sans puissance des sorts valent aussi un tiers en puissance.
+    local hasSpellPower = byKey.sp ~= nil or byKey.damageDone ~= nil
+
+    local parts = {}
+    for key, entry in pairs(byKey) do
+        local points = 0
+        if key == "dps" then
+            local weaponWeight = spec.dps or 0
+            if slotName == "Ranged" then
+                weaponWeight = spec.dpsRanged or weaponWeight
             end
+            if entry.amount > 0 then
+                points = entry.amount * weaponWeight
+                if spec.speed ~= 0 and slotName ~= "Ranged" and slotName ~= "SecondaryHand" then
+                    local gq = _G.GearQuest
+                    local facts = gq and gq.Data and type(gq.Data.itemStats) == "table" and gq.Data.itemStats[itemId]
+                    local speed = type(facts) == "table" and facts.spd
+                    if type(speed) == "number" then
+                        points = points + spec.speed * speed
+                    end
+                end
+            end
+        else
+            points = entry.amount * weightOf(FOLD_INTO[key] or key)
+            if key == "heal" and not hasSpellPower then
+                points = points + entry.amount / 3 * weightOf("sp_from_heal")
+            end
+            points = points * multiplier
         end
+        local part = parts[entry.source]
+        if not part then
+            part = { value = entry.value, points = 0 }
+            parts[entry.source] = part
+        end
+        part.points = part.points + points
+    end
+    for apiKey, value in pairs(others) do
+        parts[apiKey] = { value = value, points = 0 }
+    end
+    return parts
+end
+
+local function CatalogScore(link, slotName, itemId)
+    local parts = ItemParts(link, slotName, itemId)
+    if not parts then
+        return nil
+    end
+    local total = 0
+    for _, part in pairs(parts) do
+        total = total + part.points
     end
     return total
 end
@@ -1063,59 +1083,98 @@ local function SkippedLines(result)
     return lines
 end
 
--- Lignes "+10 Intellect" (couleurs lisibles sur le parchemin).
-local function StatDiffLines(targetLink, baseLinks)
-    if not getItemStats then
-        return {}
+-- Noms affichés des stats lues dans l'info-bulle (pas dans les stats du jeu).
+local TOOLTIP_LABEL = {
+    GA_TOOLTIP_armor = _G.ARMOR or "Armor",
+    GA_TOOLTIP_blockValue = _G.ITEM_MOD_BLOCK_VALUE_SHORT or "Block Value",
+    GA_TOOLTIP_mp5 = _G.ITEM_MOD_MANA_REGENERATION_SHORT or "Mana per 5 sec",
+    GA_TOOLTIP_hp5 = _G.ITEM_MOD_HEALTH_REGEN_SHORT or "Health per 5 sec",
+}
+
+-- Lignes de GAIN : à gauche la stat gagnée ou perdue ("+10 Intellect"), à
+-- droite les points qu'elle rapporte ou coûte. Couleurs lisibles sur le
+-- parchemin. La colonne de droite fait le total du gain (sans les procs).
+-- Renvoie nil si une stat n'est pas encore chargée.
+local function StatDiffRows(result)
+    local slots = {}
+    if result.slotName == "MainHand" and #result.baseLinks == 2 then
+        -- Arme à deux mains contre main droite + main gauche.
+        slots = { "MainHand", "SecondaryHand" }
     end
     local diff = {}
-    local function add(link, sign)
+    local loading = false
+    local function add(link, slotName, sign)
         if not link then
             return
         end
-        local ok, stats = pcall(getItemStats, link)
-        if ok and type(stats) == "table" then
-            for key, value in pairs(stats) do
-                if type(value) == "number" and not key:find("SOCKET") then
-                    diff[key] = (diff[key] or 0) + sign * value
-                end
+        local itemId = tonumber(link:match("item:(%d+)"))
+        if not itemId or not IsCached(itemId) then
+            loading = true
+            return
+        end
+        local ok, parts = pcall(ItemParts, link, slotName, itemId)
+        if not ok then
+            NoteError("ItemParts", parts)
+            return
+        end
+        for key, part in pairs(parts or {}) do
+            local row = diff[key]
+            if not row then
+                row = { key = key, value = 0, points = 0 }
+                diff[key] = row
             end
+            row.value = row.value + sign * part.value
+            row.points = row.points + sign * part.points
         end
     end
-    add(targetLink, 1)
-    for i = 1, #baseLinks do
-        add(baseLinks[i], -1)
+    add(result.targetLink, result.slotName, 1)
+    for i = 1, #result.baseLinks do
+        add(result.baseLinks[i], slots[i] or result.slotName, -1)
+    end
+    if loading then
+        return nil
     end
 
     local rows = {}
-    for key, value in pairs(diff) do
-        local isDps = key:find("DAMAGE_PER_SECOND") ~= nil
-        if (isDps and math.abs(value) >= 0.1) or math.abs(value) >= 1 then
-            rows[#rows + 1] = { key = key, value = value, isDps = isDps }
+    for key, row in pairs(diff) do
+        row.isDps = key:find("DAMAGE_PER_SECOND") ~= nil
+        if (row.isDps and math.abs(row.value) >= 0.1) or math.abs(row.value) >= 1 or math.abs(row.points) >= 0.05 then
+            rows[#rows + 1] = row
         end
     end
+    -- Ce qui rapporte le plus en haut, ce qui coûte le plus en bas.
     table.sort(rows, function(a, b)
-        if (a.value >= 0) ~= (b.value >= 0) then
-            return a.value >= 0
+        if math.abs(a.points - b.points) >= 0.005 then
+            return a.points > b.points
         end
-        return math.abs(a.value) > math.abs(b.value)
+        return a.value > b.value
     end)
 
     local lines = {}
     for _, row in ipairs(rows) do
-        local label = _G[row.key] or row.key
+        local label = TOOLTIP_LABEL[row.key] or _G[row.key] or row.key
         local amount = row.isDps and FormatNumber(math.abs(row.value)) or tostring(math.floor(math.abs(row.value) + 0.5))
         -- Un score de critique, toucher, esquive... : le pourcentage à côté.
         local catalogKey = API_STAT[(row.key:gsub("^ITEM_MOD_", ""):gsub("_SHORT$", ""))]
         local perUnit = catalogKey and RATING_PER_UNIT[catalogKey]
-        if perUnit and catalogKey ~= "defense" and catalogKey ~= "expertise" then
+        if perUnit and catalogKey ~= "expertise" then
             label = label .. " (" .. FormatNumber(math.abs(row.value) / perUnit) .. " %)"
         end
+        local left
         if row.value >= 0 then
-            lines[#lines + 1] = "|cff0b5d0b+" .. amount .. " " .. label .. "|r"
+            left = "|cff0b5d0b+" .. amount .. " " .. label .. "|r"
         else
-            lines[#lines + 1] = "|cff8b1010-" .. amount .. " " .. label .. "|r"
+            left = "|cff8b1010-" .. amount .. " " .. label .. "|r"
         end
+        local right
+        if row.points >= 0.05 then
+            right = "|cff0b5d0b+" .. FormatNumber(row.points) .. " pts|r"
+        elseif row.points <= -0.05 then
+            right = "|cff8b1010-" .. FormatNumber(-row.points) .. " pts|r"
+        else
+            right = "|cff6b5a450 pts|r"
+        end
+        lines[#lines + 1] = { left = left, right = right }
     end
     return lines
 end
@@ -1470,16 +1529,21 @@ local function BuildUI()
     frame.gainBody = CreateBody(child)
     frame.gainBody:SetPoint("TOPLEFT", frame.gainHeader, "BOTTOMLEFT", 0, -6)
     frame.gainBody:SetWidth(textWidth)
+    -- Une ligne par stat : la stat à gauche, ses points à droite.
+    frame.gainRows = CreateFrame("Frame", nil, child)
+    frame.gainRows:SetPoint("TOPLEFT", frame.gainBody, "BOTTOMLEFT", 0, -2)
+    frame.gainRows:SetSize(textWidth, 1)
+    frame.gainRows.rows = {}
 
     -- Pourquoi pas le #1 de GearQuest (seulement quand l'objectif n'est pas le #1).
     frame.whyHeader = CreateHeader(child, L["WHY NOT GEARQUEST'S #1?"])
-    frame.whyHeader:SetPoint("TOPLEFT", frame.gainBody, "BOTTOMLEFT", 0, -14)
+    frame.whyHeader:SetPoint("TOPLEFT", frame.gainRows, "BOTTOMLEFT", 0, -14)
     frame.whyBody = CreateBody(child)
     frame.whyBody:SetPoint("TOPLEFT", frame.whyHeader, "BOTTOMLEFT", 0, -6)
     frame.whyBody:SetWidth(textWidth)
 
     frame.descHeader = CreateHeader(child, L["DESCRIPTION"])
-    frame.descHeader:SetPoint("TOPLEFT", frame.gainBody, "BOTTOMLEFT", 0, -14)
+    frame.descHeader:SetPoint("TOPLEFT", frame.gainRows, "BOTTOMLEFT", 0, -14)
     frame.descBody = CreateBody(child)
     frame.descBody:SetPoint("TOPLEFT", frame.descHeader, "BOTTOMLEFT", 0, -6)
     frame.descBody:SetWidth(textWidth)
@@ -1561,7 +1625,7 @@ local function BuildUI()
 end
 
 local function SetDetailShown(frame, shown)
-    for _, key in ipairs({ "rankBox", "gainHeader", "gainBody", "descHeader", "descBody", "rewardHeader", "reward", "note" }) do
+    for _, key in ipairs({ "rankBox", "gainHeader", "gainBody", "gainRows", "descHeader", "descBody", "rewardHeader", "reward", "note" }) do
         frame[key]:SetShown(shown)
     end
     frame.empty:SetShown(not shown)
@@ -1571,6 +1635,40 @@ local function SetDetailShown(frame, shown)
     end
 end
 
+-- Les lignes de stats de GAIN : texte à gauche, points alignés à droite.
+local GAIN_POINTS_WIDTH = 74
+
+local function SetGainRows(frame, lines)
+    local box = frame.gainRows
+    local width = box:GetWidth()
+    local y = 0
+    for i, line in ipairs(lines) do
+        local row = box.rows[i]
+        if not row then
+            row = { left = CreateBody(box), right = CreateBody(box) }
+            row.right:SetJustifyH("RIGHT")
+            row.right:SetWordWrap(false)
+            box.rows[i] = row
+        end
+        row.left:SetWidth(width - GAIN_POINTS_WIDTH - 6)
+        row.right:SetWidth(GAIN_POINTS_WIDTH)
+        row.left:ClearAllPoints()
+        row.left:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -y)
+        row.right:ClearAllPoints()
+        row.right:SetPoint("TOPRIGHT", box, "TOPRIGHT", 0, -y)
+        row.left:SetText(line.left)
+        row.right:SetText(line.right or "")
+        row.left:Show()
+        row.right:Show()
+        y = y + math.max(row.left:GetStringHeight() or 0, row.right:GetStringHeight() or 0, 12) + 2
+    end
+    for i = #lines + 1, #box.rows do
+        box.rows[i].left:Hide()
+        box.rows[i].right:Hide()
+    end
+    box:SetHeight(math.max(1, y))
+end
+
 -- La section "pourquoi pas le #1" s'affiche entre GAIN et DESCRIPTION.
 local function SetWhyLines(frame, lines)
     local shown = #lines > 0
@@ -1578,7 +1676,7 @@ local function SetWhyLines(frame, lines)
     frame.whyBody:SetShown(shown)
     frame.whyBody:SetText(shown and table.concat(lines, "\n") or "")
     frame.descHeader:ClearAllPoints()
-    frame.descHeader:SetPoint("TOPLEFT", shown and frame.whyBody or frame.gainBody, "BOTTOMLEFT", 0, -14)
+    frame.descHeader:SetPoint("TOPLEFT", shown and frame.whyBody or frame.gainRows, "BOTTOMLEFT", 0, -14)
 end
 
 local function FitChildHeightNow(frame, lastRegion)
@@ -1657,21 +1755,17 @@ Render = function()
             replaced[#replaced + 1] = GetItemInfo(link) or "?"
         end
     end
-    local gainLines = {}
     if #replaced > 0 then
-        gainLines[1] = L["Replaces: %s"]:format(table.concat(replaced, " + "))
+        frame.gainBody:SetText(L["Replaces: %s"]:format(table.concat(replaced, " + ")))
     else
-        gainLines[1] = L["Empty slot"]
+        frame.gainBody:SetText(L["Empty slot"])
     end
-    local statLines = StatDiffLines(result.targetLink, result.baseLinks)
-    local statsLoading = #statLines == 0
+    local statRows = StatDiffRows(result)
+    local statsLoading = statRows == nil
     if statsLoading then
-        statLines[1] = L["(stats loading)"]
+        statRows = { { left = L["(stats loading)"] } }
     end
-    for _, line in ipairs(statLines) do
-        gainLines[#gainLines + 1] = line
-    end
-    frame.gainBody:SetText(table.concat(gainLines, "\n"))
+    SetGainRows(frame, statRows)
 
     SetWhyLines(frame, SkippedLines(result))
 

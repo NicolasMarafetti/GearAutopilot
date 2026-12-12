@@ -1,5 +1,16 @@
 # Gear Autopilot
 
+## 0.3.1
+
+- New points calculation, the same as GearQuest's ranking (its catalogue rules and your spec's weights), from the stats the game gives for the item. GearQuest's live score, used until now, had several errors:
+  - mana and health per 5 sec gave 0 (Shard of the Splithooves, Theka's Last Breath... were never picked);
+  - crit and hit chance counted as rating with a per-percent weight: 14 and 10 times too many points (Cleansed Vilebranch Icon: +44.7 instead of 12.85);
+  - dodge, parry, block, defense and resistances gave 0.
+- The GAIN section shows the percent next to a rating (+7 Critical Strike Rating (0.5 %)).
+- `/autopilot status` lists the stats the game gave that Gear Autopilot does not know yet.
+- Quest chains: an item is skipped while a quest of its chain needs a higher level than yours (Shard of the Splithooves: Heroes of Old needs level 45, but Petty Squabbles, the first quest, needs level 50). Needs QuestieDB (installed with Questie). `/autopilot status` says whether it is found.
+- When the objective is not GearQuest's #1, the window says why, item by item: removed, already worn, quest chain level, no better than what you wear, objective of the other ring or trinket place, two-hander against two weapons.
+
 ## 0.3.0
 
 - English interface. French is used when GearQuest Forever (or the game) is in French.

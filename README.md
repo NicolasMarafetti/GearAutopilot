@@ -2,7 +2,7 @@
 
 **Your next upgrade, already picked.**
 
-GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one step further: it compares each slot's #1 pick with what you are wearing, works out the real gain in points (item stats × your spec's stat weights in GearQuest), and shows the one upgrade worth the most.
+GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one step further: it compares each slot's #1 pick with what you are wearing, works out the real gain in points (item stats × your spec's stat weights in GearQuest, with the same rules as GearQuest's ranking), and shows the one upgrade worth the most.
 
 ## Features
 
@@ -15,9 +15,11 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 - Follows GearQuest's Active list: items you removed in GearQuest are skipped
 - Rings, trinkets and dual-wield weapons: each of the two places gets its own objective
 - Two-handers are compared to main hand + off hand
+- When the objective is not GearQuest's #1, the window explains why
+- Skips items whose quest chain starts above your level (with QuestieDB, installed with Questie)
 - English and French
 
-Procs and "Use:" effects are not counted in the points.
+Procs and "Use:" effects are not counted in the points. Mana and health per 5 sec are.
 
 ## Commands
 

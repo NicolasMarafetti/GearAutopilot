@@ -81,6 +81,8 @@ local GQ_FUNCTIONS = {
     { "Data", "GetTopUpgradesForSlot", required = true },
     { "Data", "GetInventorySlots", required = true },
     { "Compare", "ScoreItemLinkStats", required = true },
+    { nil, "GetEffectiveSpec" },
+    { nil, "GetEffectiveLevel" },
     { nil, "GetSourceLabel" },
     { nil, "TL" },
     { "Data", "MakeSuffixTargetLink" },
@@ -93,7 +95,10 @@ local GQ_FUNCTIONS = {
     { "Data", "SanitizeText" },
     { "Data", "EntryListKey" },
     { "Data", "LinkFromTooltipData" },
+    { "Data", "QuestChainSteps" },
+    { "Data", "QuestStepTitle" },
     { "Equip", "IsItemDataCached" },
+    { "Equip", "GetItemArmorSubclass" },
     { "Log", "FilteredWeaponEntries" },
     { "Log", "HeldOffHandEntries" },
     { "Log", "GetActiveSlotListEntries" },
@@ -227,6 +232,281 @@ end
 -- 0 n'est pas gardé : l'objet n'est peut-être pas encore chargé.
 local scoreCache = {}
 
+-- Le score de Gear Autopilot suit les règles du catalogue de GearQuest
+-- (CustomSpec.lua : Fold, StatScore, ScorePiece), avec les poids de ta spé.
+-- On ne prend plus le score en direct de GearQuest (ScoreItemLinkStats,
+-- testé en 1.4.8) : il ignore le mana et la vie toutes les 5 s, la défense,
+-- l'esquive, la parade et le blocage, et compte le critique et le toucher en
+-- score (7 pour 0,5 %) avec un poids prévu pour des pourcentages.
+
+-- Points de score pour 1 % (ou 1 point de défense) au niveau 60. Mesurés en
+-- jeu : critique 14, toucher 10, esquive 12. Les autres suivent la même table.
+local RATING_PER_UNIT = {
+    crit = 14, spellCrit = 14,
+    hit = 10, spellHit = 8,
+    haste = 10, spellHaste = 10,
+    dodge = 12, parry = 15, blockRating = 5,
+    defense = 1.5, expertise = 2.5,
+}
+
+-- Clés de GetItemStats (sans ITEM_MOD_ ni _SHORT) -> clés du catalogue.
+-- false : stat connue mais sans poids dans GearQuest.
+local API_STAT = {
+    STRENGTH = "str", AGILITY = "agi", STAMINA = "sta", INTELLECT = "int", SPIRIT = "spi",
+    ATTACK_POWER = "ap", RANGED_ATTACK_POWER = "rap", FERAL_ATTACK_POWER = "feralAp",
+    CRIT_RATING = "crit", CRIT_MELEE_RATING = "crit", CRIT_RANGED_RATING = "crit",
+    CRIT_SPELL_RATING = "spellCrit",
+    HIT_RATING = "hit", HIT_MELEE_RATING = "hit", HIT_RANGED_RATING = "hit",
+    HIT_SPELL_RATING = "spellHit",
+    HASTE_RATING = "haste", HASTE_MELEE_RATING = "haste", HASTE_RANGED_RATING = "haste",
+    HASTE_SPELL_RATING = "spellHaste",
+    DODGE_RATING = "dodge", PARRY_RATING = "parry", BLOCK_RATING = "blockRating",
+    BLOCK_VALUE = "blockValue", DEFENSE_SKILL_RATING = "defense", EXPERTISE_RATING = "expertise",
+    SPELL_POWER = "spellPower", SPELLPOWER = "spellPower",
+    SPELL_HEALING_DONE = "heal", SPELL_DAMAGE_DONE = "damageDone",
+    SHADOW_SPELL_POWER = "spShadow", FIRE_SPELL_POWER = "spFire", FROST_SPELL_POWER = "spFrost",
+    NATURE_SPELL_POWER = "spNature", ARCANE_SPELL_POWER = "spArcane", HOLY_SPELL_POWER = "spHoly",
+    MANA_REGENERATION = "mp5", POWER_REGEN0 = "mp5",
+    HEALTH_REGEN = "hp5", HEALTH_REGENERATION = "hp5",
+    DAMAGE_PER_SECOND = "dps", ARMOR = "armor",
+    SPELL_PENETRATION = false, ATTACK_POWER_VS_DEMON = false, ATTACK_POWER_VS_UNDEAD = false,
+}
+
+-- Clés que le jeu a renvoyées et qu'on ne connaît pas (pour /autopilot status).
+local unknownStats, unknownOrder = {}, {}
+
+local function CatalogKey(apiKey)
+    if apiKey == "RESISTANCE0_NAME" then
+        return "armor"
+    end
+    if apiKey:match("^RESISTANCE%d_NAME$") then
+        return "resist"
+    end
+    local short = apiKey:gsub("^ITEM_MOD_", ""):gsub("_SHORT$", "")
+    local key = API_STAT[short]
+    if key == nil and not apiKey:find("SOCKET", 1, true) and not unknownStats[apiKey] then
+        unknownStats[apiKey] = true
+        unknownOrder[#unknownOrder + 1] = apiKey
+    end
+    return key
+end
+
+-- Un texte de GlobalStrings ("%s Armor") en motif Lua qui capture le nombre.
+local function GlobalPattern(name)
+    local text = _G[name]
+    if type(text) ~= "string" or not text:find("%%[sd]") then
+        return nil
+    end
+    return "^" .. text:lower():gsub("[%%%(%)%.%+%-%*%?%[%]%^%$]", "%%%0"):gsub("%%%%[sd]", "%%+?(%%d+)")
+end
+
+-- Lignes de l'info-bulle, en secours quand le jeu ne les donne pas dans ses
+-- stats : armure, valeur de blocage du bouclier, mana et vie toutes les 5 s.
+local TOOLTIP_TEXT = {
+    armor = { "^(%d+) armor" },
+    blockValue = { "^(%d+) block$" },
+    mp5 = { "(%d+) mana per 5 sec", "(%d+) mana every 5 sec" },
+    hp5 = { "(%d+) health per 5 sec", "(%d+) health every 5 sec" },
+}
+for key, global in pairs({
+    armor = "ARMOR_TEMPLATE",
+    blockValue = "SHIELD_BLOCK_TEMPLATE",
+    mp5 = "ITEM_MOD_MANA_REGENERATION",
+    hp5 = "ITEM_MOD_HEALTH_REGENERATION",
+}) do
+    local pattern = GlobalPattern(global)
+    if pattern then
+        -- Les phrases de régénération peuvent suivre "Équipé :".
+        if key == "mp5" or key == "hp5" then
+            pattern = pattern:sub(2)
+        end
+        table.insert(TOOLTIP_TEXT[key], 1, pattern)
+    end
+end
+
+local scanner
+local function TooltipExtras(link)
+    if not scanner then
+        scanner = CreateFrame("GameTooltip", "GearAutopilotScanTooltip", UIParent, "GameTooltipTemplate")
+    end
+    scanner:SetOwner(UIParent, "ANCHOR_NONE")
+    scanner:ClearLines()
+    if not pcall(scanner.SetHyperlink, scanner, link) then
+        return {}
+    end
+    local found = {}
+    for i = 2, scanner:NumLines() do
+        local line = _G["GearAutopilotScanTooltipTextLeft" .. i]
+        local text = line and line:GetText()
+        if type(text) == "string" then
+            local lower = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):lower()
+            -- Pas les auras de groupe, les effets "Utiliser :" ni les procs.
+            if not lower:find("party", 1, true) and not lower:find("groupe", 1, true)
+                and not lower:find("^use") and not lower:find("^utiliser")
+                and not lower:find("chance", 1, true) then
+                for key, patterns in pairs(TOOLTIP_TEXT) do
+                    for _, pattern in ipairs(patterns) do
+                        local amount = tonumber(lower:match(pattern))
+                        if amount then
+                            found[key] = math.max(found[key] or 0, amount)
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+    scanner:Hide()
+    return found
+end
+
+-- Les poids de la spé choisie dans GearQuest, comme le catalogue les prend :
+-- la spé perso par GQ.Custom:Weights, sinon la ligne GQ.ScoringWeights.
+-- Gardés jusqu'au prochain calcul complet (spé ou niveau changés).
+local weightsCache
+
+local function SpecWeights()
+    if weightsCache then
+        return weightsCache
+    end
+    local gq = _G.GearQuest
+    local classFile = GQCall(nil, "GetEffectiveClass")
+    local specId = GQCall(nil, "GetEffectiveSpec")
+    local result = { weights = {}, dps = 0, dpsRanged = 0, speed = 0, armorClass = nil }
+    if gq and classFile and specId then
+        local custom = gq.Custom and GQCall("Custom", "Get", classFile, specId)
+        if type(custom) == "table" and type(gq.Custom.Weights) == "function" then
+            local level = GQCall(nil, "GetEffectiveLevel") or UnitLevel("player")
+            local ok, weights, dps, dpsRanged, speed = pcall(gq.Custom.Weights, gq.Custom, classFile, custom, level)
+            if ok and type(weights) == "table" then
+                result.weights, result.dps, result.dpsRanged, result.speed = weights, dps or 0, dpsRanged or 0, speed or 0
+            elseif not ok then
+                NoteError("GearQuest.Custom:Weights", weights)
+            end
+            specId = custom.base or specId
+        else
+            local classTable = type(gq.ScoringWeights) == "table" and gq.ScoringWeights[classFile]
+            local row = type(classTable) == "table" and classTable[specId]
+            if type(row) == "table" then
+                result.weights = type(row.weights) == "table" and row.weights or {}
+                result.dps = row.dpsWeight or 0
+                result.dpsRanged = row.dpsWeightRanged or 0
+                result.speed = row.speedWeight or 0
+            end
+        end
+        local armorTables = type(gq.StatWeightsArmorClass) == "table" and gq.StatWeightsArmorClass[classFile]
+        if type(armorTables) == "table" then
+            result.armorClass = armorTables[specId] or armorTables.default
+        end
+    end
+    weightsCache = result
+    return result
+end
+
+local ARMOR_SLOTS = {
+    Head = true, Shoulder = true, Chest = true, Wrist = true,
+    Hands = true, Waist = true, Legs = true, Feet = true,
+}
+
+-- Les stats de l'objet en clés du catalogue (pourcentages, points de défense).
+local function CatalogRow(link)
+    local row = {}
+    if getItemStats then
+        local ok, stats = pcall(getItemStats, link)
+        if ok and type(stats) == "table" then
+            for apiKey, value in pairs(stats) do
+                if type(apiKey) == "string" and type(value) == "number" and value ~= 0 then
+                    local key = CatalogKey(apiKey)
+                    if key == "spellPower" then
+                        -- "Dégâts et soins des sorts" : soins et dégâts, comme le catalogue.
+                        row.heal = math.max(row.heal or 0, value)
+                        row.damageDone = math.max(row.damageDone or 0, value)
+                    elseif key then
+                        local amount = value / (RATING_PER_UNIT[key] or 1)
+                        -- Le même effet peut revenir sous deux noms (mêlée, distance) :
+                        -- on garde le plus grand.
+                        if not row[key] or math.abs(amount) > math.abs(row[key]) then
+                            row[key] = amount
+                        end
+                    end
+                end
+            end
+        end
+    end
+    for key, amount in pairs(TooltipExtras(link)) do
+        if row[key] == nil then
+            row[key] = amount
+        end
+    end
+    return row
+end
+
+-- CustomSpec.lua Fold + StatScore.
+local FOLD_INTO = { spellHit = "hit", spellCrit = "crit", spellHaste = "haste" }
+
+local function StatPoints(row, weights)
+    local out = {}
+    for key, value in pairs(row) do
+        if key ~= "dps" then
+            out[key] = value
+        end
+    end
+    for src, dst in pairs(FOLD_INTO) do
+        if out[src] then
+            out[dst] = (out[dst] or 0) + out[src]
+            out[src] = nil
+        end
+    end
+    local damage = out.damageDone
+    out.damageDone = nil
+    if damage and damage ~= 0 then
+        out.sp = (out.sp or 0) + damage
+    end
+    if out.heal and not out.sp then
+        out.sp_from_heal = math.max(out.sp_from_heal or 0, out.heal / 3)
+    end
+    local total = 0
+    for key, value in pairs(out) do
+        local weight = weights[key]
+        if type(weight) == "number" and weight ~= 0 then
+            total = total + value * weight
+        end
+    end
+    return total
+end
+
+-- CustomSpec.lua ScorePiece, sans les procs.
+local function CatalogScore(link, slotName, itemId)
+    local row = CatalogRow(link)
+    if not next(row) then
+        return nil
+    end
+    local spec = SpecWeights()
+    local total = StatPoints(row, spec.weights)
+    if ARMOR_SLOTS[slotName] and spec.armorClass then
+        local subclass = GQCall("Equip", "GetItemArmorSubclass", itemId)
+        if subclass then
+            total = total * (spec.armorClass[subclass] or 1)
+        end
+    end
+    local weaponWeight = spec.dps or 0
+    if slotName == "Ranged" then
+        weaponWeight = spec.dpsRanged or weaponWeight
+    end
+    if row.dps and row.dps > 0 then
+        total = total + row.dps * weaponWeight
+        if spec.speed ~= 0 and slotName ~= "Ranged" and slotName ~= "SecondaryHand" then
+            local gq = _G.GearQuest
+            local facts = gq and gq.Data and type(gq.Data.itemStats) == "table" and gq.Data.itemStats[itemId]
+            local speed = type(facts) == "table" and facts.spd
+            if type(speed) == "number" then
+                total = total + spec.speed * speed
+            end
+        end
+    end
+    return total
+end
+
 local function Score(link, slotName)
     if not link then
         return 0
@@ -236,7 +516,21 @@ local function Score(link, slotName)
     if cached then
         return cached
     end
-    local score = GQCall("Compare", "ScoreItemLinkStats", link, slotName) or 0
+    local itemId = tonumber(link:match("item:(%d+)"))
+    local score
+    -- Un objet pas encore chargé vaut 0 : on attendra qu'il le soit.
+    if itemId and IsCached(itemId) then
+        local ok, value = pcall(CatalogScore, link, slotName, itemId)
+        if ok then
+            score = value
+        else
+            NoteError("CatalogScore", value)
+        end
+    end
+    -- Aucune stat reconnue : le score en direct de GearQuest, faute de mieux.
+    if score == nil then
+        score = GQCall("Compare", "ScoreItemLinkStats", link, slotName) or 0
+    end
     if score > 0 then
         scoreCache[key] = score
     end
@@ -319,6 +613,83 @@ local function IsRemoved(entry)
     return GQCall("Log", "IsHuntRemoved", entry) == true
 end
 
+-- Suites de quêtes : GearQuest place l'objet selon le niveau de la dernière
+-- quête, mais la première peut demander plus (Shard of the Splithooves :
+-- Heroes of Old niveau 45, Petty Squabbles niveau 50). Le niveau requis de
+-- chaque étape vient de QuestieDB, s'il est installé.
+local QUESTIEDB_CONTRACT = 6
+local questDB, questDBTried, questDBMessage
+
+local function QuestDB()
+    if questDBTried then
+        return questDB
+    end
+    questDBTried = true
+    local getLib = _G.GetLibQuestieDB
+    if type(getLib) ~= "function" then
+        return nil
+    end
+    local ok, lib, message = pcall(getLib, QUESTIEDB_CONTRACT, ADDON_NAME, function(text)
+        questDBMessage = tostring(text)
+    end)
+    if ok and type(lib) == "table" and type(lib.Quest) == "table" and type(lib.Quest.Get) == "function" then
+        questDB = lib
+    else
+        questDBMessage = tostring(ok and message or lib)
+    end
+    return questDB
+end
+
+local chainLevelCache = {}
+
+-- Le niveau qu'il faut pour faire toute la suite de quêtes, et la quête qui
+-- le demande (nil si inconnu).
+local function ChainRequiredLevel(entry)
+    local db = QuestDB()
+    if not db or not entry.itemId then
+        return nil
+    end
+    local steps = GQCall("Data", "QuestChainSteps", entry, 1)
+    if type(steps) ~= "table" then
+        return nil
+    end
+    local key = entry.itemId .. "|" .. tostring(steps)
+    local cached = chainLevelCache[key]
+    if cached ~= nil then
+        if cached then
+            return cached[1], cached[2]
+        end
+        return nil
+    end
+    local needed, questName
+    for _, step in ipairs(steps) do
+        local questId = type(step) == "table" and tonumber(step[1])
+        if questId then
+            local ok, level = pcall(db.Quest.Get, questId, "requiredLevel")
+            if ok and type(level) == "number" and (not needed or level > needed) then
+                needed = level
+                questName = GQCall("Data", "QuestStepTitle", questId, step[2]) or step[2]
+            end
+        end
+    end
+    chainLevelCache[key] = needed and { needed, questName } or false
+    return needed, questName
+end
+
+-- Si la suite de quêtes demande un niveau plus haut que le tien : ce niveau
+-- et la quête, sinon nil.
+local function ChainTooHigh(entry)
+    local needed, questName = ChainRequiredLevel(entry)
+    if not needed then
+        return nil
+    end
+    local level = GQCall(nil, "GetEffectiveLevel") or UnitLevel("player")
+    if type(level) == "number" and needed > level then
+        return needed, questName
+    end
+    return nil
+end
+
 -- Le joueur porte-t-il deux armes ? GearQuest dit si la classe/spé le peut,
 -- et on vérifie qu'il a bien appris Ambidextrie (sort 674, niveau 10 pour un
 -- voleur, 20 pour un chasseur ou un guerrier).
@@ -355,9 +726,9 @@ local function HandsFor(itemId)
 end
 
 -- Emplacements à deux places (anneaux, bijoux, et armes pour qui en porte
--- deux) : on parcourt la liste GearQuest dans l'ordre et on donne à chaque
--- objet la place où il rapporte le plus, jusqu'à remplir les deux places.
--- Chaque place peut donc donner son propre objectif.
+-- deux) : parmi les premiers objets de la liste GearQuest, chaque place va à
+-- l'objet qui y rapporte le plus. Chaque place peut donc donner son propre
+-- objectif.
 local MULTI_PLACE_DEPTH = 6
 
 local function EvaluateMultiPlace(list, places, fits, results)
@@ -372,54 +743,115 @@ local function EvaluateMultiPlace(list, places, fits, results)
         allInv[#allInv + 1] = place.inv
     end
 
-    -- 1) Objets à une place, dans l'ordre de GearQuest.
+    -- 1) Les premiers objets de GearQuest, dans son ordre. Pour chaque objet
+    -- écarté, on note pourquoi (voir SkippedLines).
     local single = {}
+    local candidates = {}
     local twoHand
     local looked = 0
-    for _, entry in ipairs(list) do
+    local notes = {}
+    local function note(rank, entry, reason, a, b)
+        notes[#notes + 1] = { rank = rank, entry = entry, reason = reason, a = a, b = b }
+    end
+    for rank, entry in ipairs(list) do
         if looked >= MULTI_PLACE_DEPTH then
             break
         end
-        if entry.itemId and not IsRemoved(entry) and not IsWorn(entry, allInv) then
-            looked = looked + 1
-            local targetLink = TargetLink(entry)
-            if not IsCached(entry.itemId) and Score(targetLink, places[1].scoreSlot) <= 0 then
-                pending = true
+        if entry.itemId then
+            local chainLevel, chainQuest = ChainTooHigh(entry)
+            if IsRemoved(entry) then
+                note(rank, entry, "removed")
+            elseif chainLevel then
+                note(rank, entry, "chain", chainLevel, chainQuest)
+            elseif IsWorn(entry, allInv) then
+                note(rank, entry, "worn")
             else
-                local allowed = fits(entry)
-                if allowed.two then
-                    -- 2) Première arme à deux mains : on la garde de côté.
-                    if not twoHand and places[2] then
-                        local gain = Score(targetLink, "MainHand") - places[1].score - places[2].score
-                        twoHand = {
-                            slotName = "MainHand",
-                            entry = entry,
-                            targetLink = targetLink,
-                            baseLinks = { places[1].link, places[2].link },
-                            gain = gain,
-                        }
-                    end
+                looked = looked + 1
+                local targetLink = TargetLink(entry)
+                if not IsCached(entry.itemId) and Score(targetLink, places[1].scoreSlot) <= 0 then
+                    pending = true
+                    note(rank, entry, "loading")
                 else
-                    local best, bestGain
-                    for _, place in ipairs(places) do
-                        if place.free and allowed[place.inv] then
-                            local gain = Score(targetLink, place.scoreSlot) - place.score
-                            if not bestGain or gain > bestGain then
-                                best, bestGain = place, gain
-                            end
+                    local allowed = fits(entry)
+                    if allowed.two then
+                        -- 2) Première arme à deux mains : on la garde de côté.
+                        if not twoHand and places[2] then
+                            local gain = Score(targetLink, "MainHand") - places[1].score - places[2].score
+                            twoHand = {
+                                slotName = "MainHand",
+                                entry = entry,
+                                rank = rank,
+                                targetLink = targetLink,
+                                baseLinks = { places[1].link, places[2].link },
+                                gain = gain,
+                            }
+                        else
+                            note(rank, entry, "twoHandAbove")
                         end
-                    end
-                    if best and bestGain > 0.05 then
-                        best.free = false
-                        single[#single + 1] = {
-                            slotName = best.label,
-                            entry = entry,
-                            targetLink = targetLink,
-                            baseLinks = { best.link },
-                            gain = bestGain,
+                    else
+                        candidates[#candidates + 1] = {
+                            rank = rank, entry = entry, targetLink = targetLink, allowed = allowed,
                         }
                     end
                 end
+            end
+        end
+    end
+
+    -- Les places vont aux plus gros gains parmi ces candidats, pas seulement
+    -- dans l'ordre de GearQuest : son classement peut se tromper (Cleansed
+    -- Vilebranch Icon : une ligne de stats manque dans son catalogue). À gain
+    -- égal, le mieux classé dans GearQuest passe devant.
+    local function GainAt(cand, place)
+        return Score(cand.targetLink, place.scoreSlot) - place.score
+    end
+    while true do
+        local bestCand, bestPlace, bestGain
+        for _, cand in ipairs(candidates) do
+            if not cand.placed then
+                for _, place in ipairs(places) do
+                    if place.free and cand.allowed[place.inv] then
+                        local gain = GainAt(cand, place)
+                        if not bestGain or gain > bestGain then
+                            bestCand, bestPlace, bestGain = cand, place, gain
+                        end
+                    end
+                end
+            end
+        end
+        if not bestCand or bestGain <= 0.05 then
+            break
+        end
+        bestPlace.free = false
+        bestCand.placed = true
+        single[#single + 1] = {
+            slotName = bestPlace.label,
+            entry = bestCand.entry,
+            rank = bestCand.rank,
+            targetLink = bestCand.targetLink,
+            baseLinks = { bestPlace.link },
+            gain = bestGain,
+        }
+        note(bestCand.rank, bestCand.entry, "otherPlace", bestGain)
+    end
+    -- Ceux qui n'ont pas eu de place : pourquoi.
+    for _, cand in ipairs(candidates) do
+        if not cand.placed then
+            local best, bestGain
+            for _, place in ipairs(places) do
+                if cand.allowed[place.inv] then
+                    local gain = GainAt(cand, place)
+                    if not bestGain or gain > bestGain then
+                        best, bestGain = place, gain
+                    end
+                end
+            end
+            if not best then
+                note(cand.rank, cand.entry, "noPlace")
+            elseif bestGain <= 0.05 then
+                note(cand.rank, cand.entry, "noGain", Score(cand.targetLink, best.scoreSlot), best.score)
+            else
+                note(cand.rank, cand.entry, "outscored", bestGain)
             end
         end
     end
@@ -429,12 +861,39 @@ local function EvaluateMultiPlace(list, places, fits, results)
     for _, result in ipairs(single) do
         singleTotal = singleTotal + result.gain
     end
+    local chosen
     if twoHand and twoHand.gain > 0.05 and twoHand.gain > singleTotal then
-        results[#results + 1] = twoHand
-    else
+        chosen = { twoHand }
         for _, result in ipairs(single) do
-            results[#results + 1] = result
+            note(result.rank, result.entry, "pairLess", singleTotal, twoHand.gain)
         end
+    else
+        chosen = single
+        if twoHand then
+            if twoHand.gain > 0.05 then
+                note(twoHand.rank, twoHand.entry, "twoHandLess", twoHand.gain, singleTotal)
+            else
+                note(twoHand.rank, twoHand.entry, "noGain", twoHand.gain + places[1].score + places[2].score,
+                    places[1].score + places[2].score)
+            end
+        end
+    end
+    for _, result in ipairs(chosen) do
+        -- Une raison "pairLess" remplace "otherPlace" pour le même objet.
+        local byRank = {}
+        for _, n in ipairs(notes) do
+            if n.rank < result.rank then
+                byRank[n.rank] = n
+            end
+        end
+        local skipped = {}
+        for rank = 1, result.rank - 1 do
+            if byRank[rank] then
+                skipped[#skipped + 1] = byRank[rank]
+            end
+        end
+        result.skipped = skipped
+        results[#results + 1] = result
     end
     return pending
 end
@@ -490,15 +949,24 @@ local function Evaluate()
             end
         else
             -- Une seule place : le premier objet de la liste "Active" de
-            -- GearQuest, sans ceux que tu as retirés. Si tu le portes déjà,
+            -- GearQuest, sans ceux que tu as retirés ni ceux dont la suite de
+            -- quêtes demande un niveau plus haut. Si tu le portes déjà,
             -- l'emplacement est fait.
-            local top
-            for _, entry in ipairs(SlotEntries(slotName)) do
-                if entry.itemId and not IsRemoved(entry) then
-                    if not IsWorn(entry, invSlots) then
-                        top = entry
+            local top, topRank
+            local skipped = {}
+            for rank, entry in ipairs(SlotEntries(slotName)) do
+                if entry.itemId then
+                    local chainLevel, chainQuest = ChainTooHigh(entry)
+                    if IsRemoved(entry) then
+                        skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "removed" }
+                    elseif chainLevel then
+                        skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "chain", a = chainLevel, b = chainQuest }
+                    else
+                        if not IsWorn(entry, invSlots) then
+                            top, topRank = entry, rank
+                        end
+                        break
                     end
-                    break
                 end
             end
 
@@ -529,6 +997,8 @@ local function Evaluate()
                         results[#results + 1] = {
                             slotName = slotName,
                             entry = top,
+                            rank = topRank,
+                            skipped = skipped,
                             targetLink = targetLink,
                             baseLinks = baseLinks,
                             gain = gain,
@@ -543,6 +1013,54 @@ local function Evaluate()
         return a.gain > b.gain
     end)
     return results, pending
+end
+
+-- Pourquoi l'objectif n'est pas le #1 de GearQuest : une ligne par objet
+-- mieux classé que lui, avec la raison pour laquelle il a été écarté.
+local SKIP_TEXT = {
+    removed = "#%d %s: removed in GearQuest.",
+    worn = "#%d %s: you already wear it.",
+    loading = "#%d %s: still loading.",
+    noPlace = "#%d %s: no free place for it.",
+    twoHandAbove = "#%d %s: another two-hander ranks higher in GearQuest.",
+}
+
+local function SkippedLines(result)
+    local lines = {}
+    if not result.rank or result.rank <= 1 then
+        return lines
+    end
+    lines[1] = L["GearQuest ranks this item #%d."]:format(result.rank)
+    for _, n in ipairs(result.skipped or {}) do
+        local name = ItemName(n.entry, TargetLink(n.entry))
+        local text
+        if n.reason == "chain" then
+            if n.b then
+                text = L["#%d %s: its quest chain needs level %d (%s)."]:format(n.rank, name, n.a, n.b)
+            else
+                text = L["#%d %s: its quest chain needs level %d."]:format(n.rank, name, n.a)
+            end
+        elseif n.reason == "otherPlace" then
+            text = L["#%d %s: objective of the other place (+%s pts)."]:format(n.rank, name, FormatNumber(n.a))
+        elseif n.reason == "outscored" then
+            text = L["#%d %s: +%s pts, less than the objectives chosen."]:format(n.rank, name, FormatNumber(n.a))
+        elseif n.reason == "noGain" then
+            text = L["#%d %s: %s pts, no better than what you wear (%s pts)."]
+                :format(n.rank, name, FormatNumber(n.a), FormatNumber(n.b))
+        elseif n.reason == "pairLess" then
+            text = L["#%d %s: with your other hand, +%s pts in all, less than this two-hander (+%s pts)."]
+                :format(n.rank, name, FormatNumber(n.a), FormatNumber(n.b))
+        elseif n.reason == "twoHandLess" then
+            text = L["#%d %s: two-hander, +%s pts, less than your two weapons (+%s pts)."]
+                :format(n.rank, name, FormatNumber(n.a), FormatNumber(n.b))
+        elseif SKIP_TEXT[n.reason] then
+            text = L[SKIP_TEXT[n.reason]]:format(n.rank, name)
+        end
+        if text then
+            lines[#lines + 1] = text
+        end
+    end
+    return lines
 end
 
 -- Lignes "+10 Intellect" (couleurs lisibles sur le parchemin).
@@ -587,6 +1105,12 @@ local function StatDiffLines(targetLink, baseLinks)
     for _, row in ipairs(rows) do
         local label = _G[row.key] or row.key
         local amount = row.isDps and FormatNumber(math.abs(row.value)) or tostring(math.floor(math.abs(row.value) + 0.5))
+        -- Un score de critique, toucher, esquive... : le pourcentage à côté.
+        local catalogKey = API_STAT[(row.key:gsub("^ITEM_MOD_", ""):gsub("_SHORT$", ""))]
+        local perUnit = catalogKey and RATING_PER_UNIT[catalogKey]
+        if perUnit and catalogKey ~= "defense" and catalogKey ~= "expertise" then
+            label = label .. " (" .. FormatNumber(math.abs(row.value) / perUnit) .. " %)"
+        end
         if row.value >= 0 then
             lines[#lines + 1] = "|cff0b5d0b+" .. amount .. " " .. label .. "|r"
         else
@@ -947,6 +1471,13 @@ local function BuildUI()
     frame.gainBody:SetPoint("TOPLEFT", frame.gainHeader, "BOTTOMLEFT", 0, -6)
     frame.gainBody:SetWidth(textWidth)
 
+    -- Pourquoi pas le #1 de GearQuest (seulement quand l'objectif n'est pas le #1).
+    frame.whyHeader = CreateHeader(child, L["WHY NOT GEARQUEST'S #1?"])
+    frame.whyHeader:SetPoint("TOPLEFT", frame.gainBody, "BOTTOMLEFT", 0, -14)
+    frame.whyBody = CreateBody(child)
+    frame.whyBody:SetPoint("TOPLEFT", frame.whyHeader, "BOTTOMLEFT", 0, -6)
+    frame.whyBody:SetWidth(textWidth)
+
     frame.descHeader = CreateHeader(child, L["DESCRIPTION"])
     frame.descHeader:SetPoint("TOPLEFT", frame.gainBody, "BOTTOMLEFT", 0, -14)
     frame.descBody = CreateBody(child)
@@ -1034,6 +1565,20 @@ local function SetDetailShown(frame, shown)
         frame[key]:SetShown(shown)
     end
     frame.empty:SetShown(not shown)
+    if not shown then
+        frame.whyHeader:Hide()
+        frame.whyBody:Hide()
+    end
+end
+
+-- La section "pourquoi pas le #1" s'affiche entre GAIN et DESCRIPTION.
+local function SetWhyLines(frame, lines)
+    local shown = #lines > 0
+    frame.whyHeader:SetShown(shown)
+    frame.whyBody:SetShown(shown)
+    frame.whyBody:SetText(shown and table.concat(lines, "\n") or "")
+    frame.descHeader:ClearAllPoints()
+    frame.descHeader:SetPoint("TOPLEFT", shown and frame.whyBody or frame.gainBody, "BOTTOMLEFT", 0, -14)
 end
 
 local function FitChildHeightNow(frame, lastRegion)
@@ -1127,6 +1672,8 @@ Render = function()
         gainLines[#gainLines + 1] = line
     end
     frame.gainBody:SetText(table.concat(gainLines, "\n"))
+
+    SetWhyLines(frame, SkippedLines(result))
 
     frame.descBody:SetText(DescriptionText(entry))
 
@@ -1460,6 +2007,7 @@ Refresh = function(attempt, chain)
     state.message = nil
     if attempt == 1 then
         scoreCache = {}
+        weightsCache = nil
     end
 
     local previous = state.results and state.results[state.index]
@@ -1706,6 +2254,17 @@ local function ShowStatus()
         Print(L["All GearQuest functions found."])
     else
         Print(L["Missing GearQuest functions: %s"]:format(table.concat(missing, ", ")))
+    end
+    if QuestDB() then
+        Print(L["QuestieDB found: quest chains are checked against your level."])
+    else
+        Print(L["QuestieDB not found: quest chains are not checked against your level."])
+    end
+    if questDBMessage then
+        DEFAULT_CHAT_FRAME:AddMessage("  QuestieDB : " .. questDBMessage)
+    end
+    if #unknownOrder > 0 then
+        Print(L["Stats not counted (unknown to Gear Autopilot): %s"]:format(table.concat(unknownOrder, ", ")))
     end
     if #errorOrder == 0 then
         Print(L["No error."])

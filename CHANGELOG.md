@@ -1,5 +1,11 @@
 # Gear Autopilot
 
+## 0.5.2
+
+- Professions: items that need a profession to be worn ("Requires Engineering (100)", like Flying Tiger Goggles) are no longer suggested when that profession is not one of yours, even when they bind when equipped.
+  - Gathering professions (Mining, Herbalism...) are not in the Professions window: for them, the ones this character knows count.
+  - "Why not GearQuest's #1?" says when an item was skipped for this.
+
 ## 0.5.1
 
 - Fixes 0.5.0, which did not load at all (too many local variables in the file for the game's Lua). Nothing else changes.

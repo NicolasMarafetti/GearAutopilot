@@ -18,7 +18,7 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 - Two-handers are compared to main hand + off hand
 - When the objective is not GearQuest's #1, the window explains why
 - Skips items whose quest chain starts above your level (with QuestieDB, installed with Questie)
-- **Professions**: crafted items that bind when picked up are only suggested for your professions (the ones this character knows, or the ones you pick)
+- **Professions**: crafted items that bind when picked up, and items that need a profession to be worn ("Requires Engineering (100)"), are only suggested for your professions (the ones this character knows, or the ones you pick)
 - Drop chances of boss loot (with AtlasLoot Forever)
 - English and French
 

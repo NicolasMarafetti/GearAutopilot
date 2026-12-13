@@ -710,8 +710,42 @@ function Prof.ForeignBoPCraft(entry, professions)
     return prof
 end
 
--- Les métiers du joueur pendant un calcul (lus une fois par Evaluate).
+Prof.IS_CRAFT = {}
+for _, prof in ipairs(Prof.CRAFT) do
+    Prof.IS_CRAFT[prof] = true
+end
+
+-- Si l'objet demande un métier pour être porté (ligne "Requires Engineering
+-- (100)", reqSkills dans GearQuest), et que ce métier n'est pas dans
+-- "professions" : ce métier, sinon nil. Vaut aussi pour un objet lié quand
+-- équipé (Flying Tiger Goggles). Les métiers de récolte (Mining...) ne sont
+-- pas dans la fenêtre Métiers : pour eux, ceux appris ("learned") comptent.
+function Prof.ForeignWearSkill(entry, professions, learned)
+    local skills = type(entry) == "table" and entry.reqSkills
+    if type(skills) ~= "table" then
+        return nil
+    end
+    for _, row in ipairs(skills) do
+        local prof = type(row) == "table" and row[1]
+        if type(prof) == "string" and prof ~= "" then
+            local has
+            if Prof.IS_CRAFT[prof] then
+                has = professions and professions[prof]
+            else
+                has = (professions and professions[prof]) or (learned and learned[prof])
+            end
+            if not has then
+                return prof
+            end
+        end
+    end
+    return nil
+end
+
+-- Les métiers du joueur pendant un calcul (lus une fois par Evaluate) :
+-- ceux qui comptent, et ceux appris par le personnage.
 Prof.current = {}
+Prof.learned = {}
 
 -- Suites de quêtes : GearQuest place l'objet selon le niveau de la dernière
 -- quête, mais la première peut demander plus (Shard of the Splithooves :
@@ -860,12 +894,16 @@ local function EvaluateMultiPlace(list, places, fits, results)
         if entry.itemId then
             local chainLevel, chainQuest = ChainTooHigh(entry)
             local craftProf = not chainLevel and Prof.ForeignBoPCraft(entry, Prof.current)
+            local wearProf = not chainLevel and not craftProf
+                and Prof.ForeignWearSkill(entry, Prof.current, Prof.learned)
             if IsRemoved(entry) then
                 note(rank, entry, "removed")
             elseif chainLevel then
                 note(rank, entry, "chain", chainLevel, chainQuest)
             elseif craftProf then
                 note(rank, entry, "craftBoP", craftProf)
+            elseif wearProf then
+                note(rank, entry, "wearSkill", wearProf)
             elseif IsWorn(entry, allInv) then
                 note(rank, entry, "worn")
             else
@@ -1012,7 +1050,8 @@ local function Evaluate()
     local results = {}
     local pending = false
     local dualWield = UsesDualWield()
-    Prof.current = Prof.Player()
+    Prof.learned = Prof.Learned()
+    Prof.current = Prof.Chosen() or Prof.learned
 
     classSlots = {}
     for _, slotName in ipairs(slots) do
@@ -1062,12 +1101,16 @@ local function Evaluate()
                 if entry.itemId then
                     local chainLevel, chainQuest = ChainTooHigh(entry)
                     local craftProf = not chainLevel and Prof.ForeignBoPCraft(entry, Prof.current)
+                    local wearProf = not chainLevel and not craftProf
+                        and Prof.ForeignWearSkill(entry, Prof.current, Prof.learned)
                     if IsRemoved(entry) then
                         skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "removed" }
                     elseif chainLevel then
                         skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "chain", a = chainLevel, b = chainQuest }
                     elseif craftProf then
                         skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "craftBoP", a = craftProf }
+                    elseif wearProf then
+                        skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "wearSkill", a = wearProf }
                     else
                         if not IsWorn(entry, invSlots) then
                             top, topRank = entry, rank
@@ -1154,6 +1197,8 @@ local function SkippedLines(result)
             else
                 text = L["#%d %s: binds when picked up and is made with a profession you don't have."]:format(n.rank, name)
             end
+        elseif n.reason == "wearSkill" then
+            text = L["#%d %s: needs %s to be worn, not one of your professions."]:format(n.rank, name, L[n.a])
         elseif n.reason == "otherPlace" then
             text = L["#%d %s: objective of the other place (+%s pts)."]:format(n.rank, name, FormatNumber(n.a))
         elseif n.reason == "outscored" then
@@ -2516,7 +2561,7 @@ function Prof.BuildPanel(parent)
     intro:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     intro:SetWidth(textWidth)
     intro:SetJustifyH("LEFT")
-    intro:SetText(L["Crafted items that bind when picked up are only suggested for these professions."])
+    intro:SetText(L["Crafted items that bind when picked up, and items that need a profession to be worn, are only suggested for these professions."])
 
     local function MakeBox(anchor, x, y, text)
         local box = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
@@ -2621,7 +2666,7 @@ local function BuildUI()
     frame.profBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:SetText(L["Professions"])
-        GameTooltip:AddLine(L["Choose your professions: crafted items that bind when picked up are only suggested for them."], 1, 1, 1, true)
+        GameTooltip:AddLine(L["Choose your professions: crafted items that bind when picked up, and items that need a profession to be worn, are only suggested for them."], 1, 1, 1, true)
         GameTooltip:Show()
     end)
     frame.profBtn:SetScript("OnLeave", function()
@@ -3744,19 +3789,31 @@ events:SetScript("OnEvent", function(_, event)
     elseif event == "SKILL_LINES_CHANGED" then
         -- Arrive aussi à chaque point de compétence : on ne recalcule que si
         -- la liste des métiers appris change, et seulement en automatique.
+        -- Les métiers de récolte (objets à porter qui en demandent un)
+        -- comptent aussi quand les métiers sont choisis à la main.
         local learned = Prof.Learned()
         local key = {}
         for _, prof in ipairs(Prof.CRAFT) do
             key[#key + 1] = learned[prof] and prof or ""
         end
         key = table.concat(key, ",")
-        if key ~= state.learnedKey then
-            local first = state.learnedKey == nil
-            state.learnedKey = key
-            Prof.RefreshPanel()
-            if not first and not Prof.Chosen() then
-                ScheduleRefresh(2)
+        local other = {}
+        for prof in pairs(learned) do
+            if not Prof.IS_CRAFT[prof] then
+                other[#other + 1] = prof
             end
+        end
+        table.sort(other)
+        other = table.concat(other, ",")
+        local first = state.learnedKey == nil
+        local craftChanged = key ~= state.learnedKey
+        local otherChanged = other ~= state.learnedOtherKey
+        state.learnedKey, state.learnedOtherKey = key, other
+        if craftChanged then
+            Prof.RefreshPanel()
+        end
+        if not first and ((craftChanged and not Prof.Chosen()) or otherChanged) then
+            ScheduleRefresh(2)
         end
     elseif event == "GET_ITEM_INFO_RECEIVED" then
         if (state.pending or state.incomplete) and state.infoRefreshes < MAX_INFO_REFRESHES then

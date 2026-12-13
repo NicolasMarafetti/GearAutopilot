@@ -1,5 +1,9 @@
 # Gear Autopilot
 
+## 0.5.1
+
+- Fixes 0.5.0, which did not load at all (too many local variables in the file for the game's Lua). Nothing else changes.
+
 ## 0.5.0
 
 - Drop chances from AtlasLoot Forever (optional):

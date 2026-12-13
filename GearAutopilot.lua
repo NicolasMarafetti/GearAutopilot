@@ -651,9 +651,12 @@ end
 
 -- Les métiers qui fabriquent de l'équipement (noms anglais, comme dans les
 -- données de GearQuest).
-local CRAFT_PROFESSIONS = { "Alchemy", "Blacksmithing", "Enchanting", "Engineering", "Leatherworking", "Tailoring" }
+-- Tout dans une table : Lua limite le fichier à 200 variables locales.
+local Prof = {}
 
-local function CharacterKey()
+Prof.CRAFT = { "Alchemy", "Blacksmithing", "Enchanting", "Engineering", "Leatherworking", "Tailoring" }
+
+function Prof.CharacterKey()
     local name = UnitName("player") or "?"
     local realm = GetRealmName and GetRealmName() or ""
     return name .. "-" .. realm
@@ -661,22 +664,22 @@ end
 
 -- Les métiers choisis à la main pour ce personnage ({ Tailoring = true }),
 -- ou nil en automatique.
-local function ChosenProfessions()
+function Prof.Chosen()
     local db = DB()
-    local chosen = type(db.professions) == "table" and db.professions[CharacterKey()]
+    local chosen = type(db.professions) == "table" and db.professions[Prof.CharacterKey()]
     return type(chosen) == "table" and chosen or nil
 end
 
-local function SetChosenProfessions(chosen)
+function Prof.SetChosen(chosen)
     local db = DB()
     if type(db.professions) ~= "table" then
         db.professions = {}
     end
-    db.professions[CharacterKey()] = chosen
+    db.professions[Prof.CharacterKey()] = chosen
 end
 
 -- Les métiers appris par ce personnage, lus par GearQuest (noms anglais).
-local function LearnedProfessions()
+function Prof.Learned()
     local learned = {}
     local ranks = GQCall("Log", "ReadProfessionRanks")
     if type(ranks) == "table" then
@@ -690,13 +693,13 @@ local function LearnedProfessions()
 end
 
 -- Les métiers qui comptent : ceux choisis à la main, sinon ceux appris.
-local function PlayerProfessions()
-    return ChosenProfessions() or LearnedProfessions()
+function Prof.Player()
+    return Prof.Chosen() or Prof.Learned()
 end
 
 -- Si l'objet se fabrique avec un métier absent de "professions" et se lie
 -- quand ramassé : ce métier ("" si GearQuest ne le connaît pas), sinon nil.
-local function ForeignBoPCraft(entry, professions)
+function Prof.ForeignBoPCraft(entry, professions)
     local prof = GQCall("Log", "CraftedProfession", entry)
     if type(prof) ~= "string" or (professions and professions[prof]) then
         return nil
@@ -708,7 +711,7 @@ local function ForeignBoPCraft(entry, professions)
 end
 
 -- Les métiers du joueur pendant un calcul (lus une fois par Evaluate).
-local evalProfessions = {}
+Prof.current = {}
 
 -- Suites de quêtes : GearQuest place l'objet selon le niveau de la dernière
 -- quête, mais la première peut demander plus (Shard of the Splithooves :
@@ -856,7 +859,7 @@ local function EvaluateMultiPlace(list, places, fits, results)
         end
         if entry.itemId then
             local chainLevel, chainQuest = ChainTooHigh(entry)
-            local craftProf = not chainLevel and ForeignBoPCraft(entry, evalProfessions)
+            local craftProf = not chainLevel and Prof.ForeignBoPCraft(entry, Prof.current)
             if IsRemoved(entry) then
                 note(rank, entry, "removed")
             elseif chainLevel then
@@ -1009,7 +1012,7 @@ local function Evaluate()
     local results = {}
     local pending = false
     local dualWield = UsesDualWield()
-    evalProfessions = PlayerProfessions()
+    Prof.current = Prof.Player()
 
     classSlots = {}
     for _, slotName in ipairs(slots) do
@@ -1058,7 +1061,7 @@ local function Evaluate()
             for rank, entry in ipairs(SlotEntries(slotName)) do
                 if entry.itemId then
                     local chainLevel, chainQuest = ChainTooHigh(entry)
-                    local craftProf = not chainLevel and ForeignBoPCraft(entry, evalProfessions)
+                    local craftProf = not chainLevel and Prof.ForeignBoPCraft(entry, Prof.current)
                     if IsRemoved(entry) then
                         skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "removed" }
                     elseif chainLevel then
@@ -1603,6 +1606,10 @@ end
 -- on n'affiche pas de chiffre.
 ---------------------------------------------------------------------------
 
+-- Seules DropNamesText et MainDropLine servent ailleurs : le reste reste
+-- dans ce bloc (Lua limite le fichier à 200 variables locales).
+local DropNamesText, MainDropLine
+do
 local ATLASLOOT_RATES_MODULE = "AtlasLootClassic_DungeonsAndRaids"
 local atlasLootLoadAsked = false
 
@@ -1666,7 +1673,7 @@ end
 
 -- Les noms de ceux qui laissent tomber un objet, chacun suivi de son taux
 -- de drop quand AtlasLoot le connaît : "Rhahk'Zor (3,9 %)".
-local function DropNamesText(names, nameIds, itemId)
+function DropNamesText(names, nameIds, itemId)
     local parts = {}
     for i, name in ipairs(names) do
         local best
@@ -1685,7 +1692,7 @@ end
 -- GearQuest s'il a un taux, sinon le meilleur taux connu. nil sans taux.
 local mainDropCache = {}
 
-local function MainDropLine(entry)
+function MainDropLine(entry)
     local itemId = entry and entry.itemId
     if type(itemId) ~= "number" or not AtlasLootRates() then
         return nil
@@ -1715,6 +1722,7 @@ local function MainDropLine(entry)
         return nil
     end
     return L["Drop chance: %s (%s)"]:format(RateText(pick.rate), pick.name)
+end
 end
 
 -- Un PNJ ou un objet du décor qui donne ou reprend une quête.
@@ -2460,15 +2468,14 @@ local Render, Refresh, SetGlow
 
 -- Fenêtre Métiers, collée à droite de la fenêtre principale : automatique
 -- (métiers appris par ce personnage) ou choix à la main.
-local professionsPanel
 
-local function RefreshProfessionsPanel()
-    local panel = professionsPanel
+function Prof.RefreshPanel()
+    local panel = Prof.panel
     if not (panel and panel:IsShown()) then
         return
     end
-    local chosen = ChosenProfessions()
-    local shown = chosen or LearnedProfessions()
+    local chosen = Prof.Chosen()
+    local shown = chosen or Prof.Learned()
     panel.auto:SetChecked(chosen == nil)
     for _, box in ipairs(panel.boxes) do
         box:SetChecked(shown[box.profession] == true)
@@ -2482,9 +2489,9 @@ local function RefreshProfessionsPanel()
     end
 end
 
-local function BuildProfessionsPanel(parent)
-    if professionsPanel then
-        return professionsPanel
+function Prof.BuildPanel(parent)
+    if Prof.panel then
+        return Prof.panel
     end
     local panel = CreateFrame("Frame", "GearAutopilotProfessions", parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
     panel:SetSize(240, 1)
@@ -2532,44 +2539,44 @@ local function BuildProfessionsPanel(parent)
     panel.auto = MakeBox(intro, 0, -8, L["This character's professions (automatic)"])
     panel.auto:SetScript("OnClick", function(self)
         if self:GetChecked() then
-            SetChosenProfessions(nil)
+            Prof.SetChosen(nil)
         else
             -- On part des métiers appris, à modifier ensuite.
-            SetChosenProfessions(LearnedProfessions())
+            Prof.SetChosen(Prof.Learned())
         end
-        RefreshProfessionsPanel()
+        Prof.RefreshPanel()
         Refresh()
     end)
 
     panel.boxes = {}
     local anchor = panel.auto
-    for i, prof in ipairs(CRAFT_PROFESSIONS) do
+    for i, prof in ipairs(Prof.CRAFT) do
         local box = MakeBox(anchor, i == 1 and 16 or 0, i == 1 and -6 or 0, L[prof])
         box.profession = prof
         box:SetScript("OnClick", function(self)
-            local chosen = ChosenProfessions() or {}
+            local chosen = Prof.Chosen() or {}
             chosen[self.profession] = self:GetChecked() and true or nil
-            SetChosenProfessions(chosen)
+            Prof.SetChosen(chosen)
             Refresh()
         end)
         panel.boxes[i] = box
         anchor = box
     end
 
-    panel:SetScript("OnShow", RefreshProfessionsPanel)
+    panel:SetScript("OnShow", Prof.RefreshPanel)
     -- Hauteur : du haut jusqu'à la dernière case, plus la marge.
     local introHeight = math.max(intro:GetStringHeight() or 0, 26)
-    panel:SetHeight(12 + 14 + 8 + introHeight + 8 + 24 * (#CRAFT_PROFESSIONS + 1) + 6 + 14)
+    panel:SetHeight(12 + 14 + 8 + introHeight + 8 + 24 * (#Prof.CRAFT + 1) + 6 + 14)
     panel:Hide()
-    professionsPanel = panel
+    Prof.panel = panel
     return panel
 end
 
-local function ToggleProfessionsPanel()
+function Prof.TogglePanel()
     if not UI then
         return
     end
-    local panel = BuildProfessionsPanel(UI)
+    local panel = Prof.BuildPanel(UI)
     panel:SetShown(not panel:IsShown())
 end
 
@@ -2610,7 +2617,7 @@ local function BuildUI()
     frame.profBtn:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -26, -2)
     frame.profBtn:SetFrameLevel(frame:GetFrameLevel() + 10)
     frame.profBtn:SetText(L["Professions"])
-    frame.profBtn:SetScript("OnClick", ToggleProfessionsPanel)
+    frame.profBtn:SetScript("OnClick", Prof.TogglePanel)
     frame.profBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:SetText(L["Professions"])
@@ -3655,11 +3662,11 @@ SlashCmdList.GEARAUTOPILOT = function(msg)
         Print(db.tooltip and L["Gain in item tooltips on."] or L["Gain in item tooltips off."])
     elseif msg == "professions" or msg == "metiers" or msg == "métiers" then
         if UI and UI:IsShown() then
-            ToggleProfessionsPanel()
+            Prof.TogglePanel()
         else
             Toggle()
             if UI then
-                BuildProfessionsPanel(UI):Show()
+                Prof.BuildPanel(UI):Show()
             end
         end
     elseif msg == "reset" then
@@ -3737,17 +3744,17 @@ events:SetScript("OnEvent", function(_, event)
     elseif event == "SKILL_LINES_CHANGED" then
         -- Arrive aussi à chaque point de compétence : on ne recalcule que si
         -- la liste des métiers appris change, et seulement en automatique.
-        local learned = LearnedProfessions()
+        local learned = Prof.Learned()
         local key = {}
-        for _, prof in ipairs(CRAFT_PROFESSIONS) do
+        for _, prof in ipairs(Prof.CRAFT) do
             key[#key + 1] = learned[prof] and prof or ""
         end
         key = table.concat(key, ",")
         if key ~= state.learnedKey then
             local first = state.learnedKey == nil
             state.learnedKey = key
-            RefreshProfessionsPanel()
-            if not first and not ChosenProfessions() then
+            Prof.RefreshPanel()
+            if not first and not Prof.Chosen() then
                 ScheduleRefresh(2)
             end
         end

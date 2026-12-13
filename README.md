@@ -39,6 +39,16 @@ Minimap icon: left-click opens the window, right-click opens the main objective 
 
 [GearQuest Forever](https://www.curseforge.com/wow/addons/gearquest-forever). Not affiliated with GearQuest.
 
+### Optional
+
+Gear Autopilot works without them; they make the quest chain guide more precise.
+
+| Addon | Adds |
+|---|---|
+| [Questie](https://www.curseforge.com/wow/addons/questie) (with QuestieDB) | who gives and takes each quest, who drops the items, coordinates, the **Arrow** and **Map** buttons, dungeon entrances; also skips items whose quest chain starts above your level |
+| [TomTom](https://www.curseforge.com/wow/addons/tomtom) | the direction arrow (without it, the Arrow button puts a pin on the game map) |
+| Forever Dungeon Journal | the dungeon level range |
+
 Made for WoW: Forever.
 
 ---

@@ -1,5 +1,12 @@
 # Gear Autopilot
 
+## 0.4.1
+
+- Questie and TomTom are now listed as optional dependencies (Forever Dungeon Journal too, in the addon list). Gear Autopilot still works without them:
+  - Questie (with QuestieDB): who gives and takes each quest, who drops the items, coordinates, the Arrow and Map buttons, dungeon entrances, and the quest chain level check.
+  - TomTom: the direction arrow (without it, the Arrow button puts a pin on the game map).
+  - Forever Dungeon Journal: the dungeon level range.
+
 ## 0.4.0
 
 - Items from a quest chain: two new sections under the points box.

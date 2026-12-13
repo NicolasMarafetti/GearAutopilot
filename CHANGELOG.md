@@ -1,5 +1,16 @@
 # Gear Autopilot
 
+## 0.5.0
+
+- Drop chances from AtlasLoot Forever (optional):
+  - in the description, for the recommended item: "Drop chance: 3.9% (Rhahk'Zor)";
+  - in the quest chain guide, after each name on the "Dropped by" lines.
+- Gear Autopilot loads AtlasLoot's Dungeons and Raids module for this when needed. Without AtlasLoot, or when it has no drop chance for the item (most new Forever dungeons, most normal creatures), no number is shown. CurseForge lists AtlasLoot Classic Forever as an optional dependency.
+- Professions: crafted items that bind when picked up are no longer suggested when they come from a profession you don't have.
+  - By default, the professions this character knows (read by GearQuest). They update when you learn or drop one.
+  - **Professions** button in the title bar (or `/autopilot professions`): untick "automatic" to pick them yourself, for example a profession you plan to learn. The choice is kept per character.
+  - "Why not GearQuest's #1?" says when an item was skipped for this.
+
 ## 0.4.2
 
 - CurseForge lists GearQuest Forever as a required dependency again (0.4.1 only listed the optional ones).

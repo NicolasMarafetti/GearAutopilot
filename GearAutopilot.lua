@@ -102,6 +102,9 @@ local GQ_FUNCTIONS = {
     { "Data", "LinkFromTooltipData" },
     { "Data", "QuestChainSteps" },
     { "Data", "QuestStepTitle" },
+    { "Log", "CraftedProfession" },
+    { "Log", "CraftBindsOnPickup" },
+    { "Log", "ReadProfessionRanks" },
     { "Equip", "IsItemDataCached" },
     { "Equip", "GetItemArmorSubclass" },
     { "Log", "FilteredWeaponEntries" },
@@ -638,6 +641,75 @@ local function IsRemoved(entry)
     return GQCall("Log", "IsHuntRemoved", entry) == true
 end
 
+---------------------------------------------------------------------------
+-- Métiers du joueur. Un objet fabriqué qui se lie quand ramassé ne sert
+-- qu'à qui sait le fabriquer : on l'écarte s'il vient d'un autre métier.
+-- Par défaut, les métiers appris par ce personnage ; le joueur peut aussi
+-- les choisir lui-même (fenêtre Métiers), par exemple pour un métier qu'il
+-- compte apprendre. Le choix est gardé par personnage.
+---------------------------------------------------------------------------
+
+-- Les métiers qui fabriquent de l'équipement (noms anglais, comme dans les
+-- données de GearQuest).
+local CRAFT_PROFESSIONS = { "Alchemy", "Blacksmithing", "Enchanting", "Engineering", "Leatherworking", "Tailoring" }
+
+local function CharacterKey()
+    local name = UnitName("player") or "?"
+    local realm = GetRealmName and GetRealmName() or ""
+    return name .. "-" .. realm
+end
+
+-- Les métiers choisis à la main pour ce personnage ({ Tailoring = true }),
+-- ou nil en automatique.
+local function ChosenProfessions()
+    local db = DB()
+    local chosen = type(db.professions) == "table" and db.professions[CharacterKey()]
+    return type(chosen) == "table" and chosen or nil
+end
+
+local function SetChosenProfessions(chosen)
+    local db = DB()
+    if type(db.professions) ~= "table" then
+        db.professions = {}
+    end
+    db.professions[CharacterKey()] = chosen
+end
+
+-- Les métiers appris par ce personnage, lus par GearQuest (noms anglais).
+local function LearnedProfessions()
+    local learned = {}
+    local ranks = GQCall("Log", "ReadProfessionRanks")
+    if type(ranks) == "table" then
+        for name, rank in pairs(ranks) do
+            if type(name) == "string" and type(rank) == "number" and rank > 0 then
+                learned[name] = true
+            end
+        end
+    end
+    return learned
+end
+
+-- Les métiers qui comptent : ceux choisis à la main, sinon ceux appris.
+local function PlayerProfessions()
+    return ChosenProfessions() or LearnedProfessions()
+end
+
+-- Si l'objet se fabrique avec un métier absent de "professions" et se lie
+-- quand ramassé : ce métier ("" si GearQuest ne le connaît pas), sinon nil.
+local function ForeignBoPCraft(entry, professions)
+    local prof = GQCall("Log", "CraftedProfession", entry)
+    if type(prof) ~= "string" or (professions and professions[prof]) then
+        return nil
+    end
+    if GQCall("Log", "CraftBindsOnPickup", entry) ~= true then
+        return nil
+    end
+    return prof
+end
+
+-- Les métiers du joueur pendant un calcul (lus une fois par Evaluate).
+local evalProfessions = {}
+
 -- Suites de quêtes : GearQuest place l'objet selon le niveau de la dernière
 -- quête, mais la première peut demander plus (Shard of the Splithooves :
 -- Heroes of Old niveau 45, Petty Squabbles niveau 50). Le niveau requis de
@@ -784,10 +856,13 @@ local function EvaluateMultiPlace(list, places, fits, results)
         end
         if entry.itemId then
             local chainLevel, chainQuest = ChainTooHigh(entry)
+            local craftProf = not chainLevel and ForeignBoPCraft(entry, evalProfessions)
             if IsRemoved(entry) then
                 note(rank, entry, "removed")
             elseif chainLevel then
                 note(rank, entry, "chain", chainLevel, chainQuest)
+            elseif craftProf then
+                note(rank, entry, "craftBoP", craftProf)
             elseif IsWorn(entry, allInv) then
                 note(rank, entry, "worn")
             else
@@ -934,6 +1009,7 @@ local function Evaluate()
     local results = {}
     local pending = false
     local dualWield = UsesDualWield()
+    evalProfessions = PlayerProfessions()
 
     classSlots = {}
     for _, slotName in ipairs(slots) do
@@ -982,10 +1058,13 @@ local function Evaluate()
             for rank, entry in ipairs(SlotEntries(slotName)) do
                 if entry.itemId then
                     local chainLevel, chainQuest = ChainTooHigh(entry)
+                    local craftProf = not chainLevel and ForeignBoPCraft(entry, evalProfessions)
                     if IsRemoved(entry) then
                         skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "removed" }
                     elseif chainLevel then
                         skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "chain", a = chainLevel, b = chainQuest }
+                    elseif craftProf then
+                        skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "craftBoP", a = craftProf }
                     else
                         if not IsWorn(entry, invSlots) then
                             top, topRank = entry, rank
@@ -1064,6 +1143,13 @@ local function SkippedLines(result)
                 text = L["#%d %s: its quest chain needs level %d (%s)."]:format(n.rank, name, n.a, n.b)
             else
                 text = L["#%d %s: its quest chain needs level %d."]:format(n.rank, name, n.a)
+            end
+        elseif n.reason == "craftBoP" then
+            if type(n.a) == "string" and n.a ~= "" then
+                text = L["#%d %s: binds when picked up and is made with %s, not one of your professions."]
+                    :format(n.rank, name, L[n.a])
+            else
+                text = L["#%d %s: binds when picked up and is made with a profession you don't have."]:format(n.rank, name)
             end
         elseif n.reason == "otherPlace" then
             text = L["#%d %s: objective of the other place (+%s pts)."]:format(n.rank, name, FormatNumber(n.a))
@@ -1481,27 +1567,154 @@ local function FindAmong(ids, kind)
         end
         return a.id < b.id
     end)
-    local names, seen, place = {}, {}, nil
+    -- nameIds[i] : les numéros qui portent le nom names[i].
+    local names, seen, place, nameIds = {}, {}, nil, {}
     for _, f in ipairs(found) do
         local name = kind == "Npc" and NpcName(f.id) or ObjectName(f.id)
-        if name and not seen[name] and #names < 3 then
-            seen[name] = true
+        if name and seen[name] then
+            local list = nameIds[seen[name]]
+            list[#list + 1] = f.id
+        elseif name and #names < 3 then
             names[#names + 1] = name
+            seen[name] = #names
+            nameIds[#names] = { f.id }
         end
         if not place and f.spot then
             place = MakePlace(f.spot)
         end
     end
-    return names, place
+    return names, place, nameIds
 end
 
--- Qui laisse tomber un objet, et où.
+-- Qui laisse tomber un objet, et où. Le troisième résultat donne les
+-- numéros de créature de chaque nom (rien pour les objets du décor).
 local function DropInfo(itemId)
-    local names, place = FindAmong(IdList(DBGet("Item", itemId, "npcDrops")), "Npc")
+    local names, place, nameIds = FindAmong(IdList(DBGet("Item", itemId, "npcDrops")), "Npc")
     if #names == 0 then
         names, place = FindAmong(IdList(DBGet("Item", itemId, "objectDrops")), "Object")
+        nameIds = nil
     end
-    return names, place
+    return names, place, nameIds
+end
+
+---------------------------------------------------------------------------
+-- Taux de drop : ceux d'AtlasLoot (module Donjons et raids, chargé à la
+-- demande), par créature et par objet. Sans AtlasLoot, ou sans taux connu,
+-- on n'affiche pas de chiffre.
+---------------------------------------------------------------------------
+
+local ATLASLOOT_RATES_MODULE = "AtlasLootClassic_DungeonsAndRaids"
+local atlasLootLoadAsked = false
+
+local function AddOnLoaded(name)
+    local fn = (C_AddOns and C_AddOns.IsAddOnLoaded) or _G.IsAddOnLoaded
+    return Safe(fn, name) and true or false
+end
+
+local function AddOnLoadable(name)
+    local fn = (C_AddOns and C_AddOns.GetAddOnInfo) or _G.GetAddOnInfo
+    if type(fn) ~= "function" then
+        return false
+    end
+    local ok, _, _, _, loadable = pcall(fn, name)
+    return ok and loadable and true or false
+end
+
+local function AtlasLootRates()
+    local al = _G.AtlasLoot
+    local rates = type(al) == "table" and type(al.Data) == "table" and al.Data.Droprate
+    if type(rates) ~= "table" or type(rates.GetData) ~= "function" then
+        return nil
+    end
+    -- Les taux sont dans un module qu'AtlasLoot ne charge qu'à la demande.
+    -- On le lui demande une fois ; s'il est désactivé, on n'insiste pas
+    -- (AtlasLoot écrirait un message dans le chat à chaque fois).
+    if not atlasLootLoadAsked and not AddOnLoaded(ATLASLOOT_RATES_MODULE) then
+        local loader = al.Loader
+        if not AddOnLoadable(ATLASLOOT_RATES_MODULE) then
+            atlasLootLoadAsked = true
+        elseif type(loader) == "table" and type(loader.LoadModule) == "function" then
+            local ok, state = pcall(loader.LoadModule, loader, ATLASLOOT_RATES_MODULE)
+            -- nil sans chargement : AtlasLoot n'est pas encore prêt, on
+            -- redemandera la prochaine fois.
+            if ok and (state ~= nil or AddOnLoaded(ATLASLOOT_RATES_MODULE)) then
+                atlasLootLoadAsked = true
+            end
+        end
+    end
+    return rates
+end
+
+-- Taux de drop (en %) d'un objet sur une créature, ou nil.
+local function DropRateOn(npcId, itemId)
+    if type(npcId) ~= "number" or type(itemId) ~= "number" then
+        return nil
+    end
+    local rates = AtlasLootRates()
+    local rate = rates and Safe(rates.GetData, rates, npcId, itemId)
+    return type(rate) == "number" and rate > 0 and rate or nil
+end
+
+-- "3.9%", ou "3,9 %" en français.
+local function RateText(rate)
+    local text = ("%.1f"):format(rate):gsub("%.0$", "")
+    if ns.IsFrench() then
+        return (text:gsub("%.", ",")) .. " %"
+    end
+    return text .. "%"
+end
+
+-- Les noms de ceux qui laissent tomber un objet, chacun suivi de son taux
+-- de drop quand AtlasLoot le connaît : "Rhahk'Zor (3,9 %)".
+local function DropNamesText(names, nameIds, itemId)
+    local parts = {}
+    for i, name in ipairs(names) do
+        local best
+        for _, id in ipairs(IdList(nameIds and nameIds[i])) do
+            local rate = DropRateOn(id, itemId)
+            if rate and (not best or rate > best) then
+                best = rate
+            end
+        end
+        parts[i] = best and (name .. " (" .. RateText(best) .. ")") or name
+    end
+    return table.concat(parts, ", ")
+end
+
+-- La ligne du taux de drop de l'objet conseillé : sur le boss que nomme
+-- GearQuest s'il a un taux, sinon le meilleur taux connu. nil sans taux.
+local mainDropCache = {}
+
+local function MainDropLine(entry)
+    local itemId = entry and entry.itemId
+    if type(itemId) ~= "number" or not AtlasLootRates() then
+        return nil
+    end
+    local pick = mainDropCache[itemId]
+    if pick == nil then
+        local named, best
+        for _, id in ipairs(IdList(DBGet("Item", itemId, "npcDrops"))) do
+            local rate = DropRateOn(id, itemId)
+            local name = rate and NpcName(id)
+            if name then
+                if name == entry.npc and (not named or rate > named.rate) then
+                    named = { rate = rate, name = name }
+                end
+                if not best or rate > best.rate then
+                    best = { rate = rate, name = name }
+                end
+            end
+        end
+        pick = named or best or false
+        -- Gardé seulement une fois les taux chargés (et QuestieDB prêt).
+        if AddOnLoaded(ATLASLOOT_RATES_MODULE) and QuestDB() then
+            mainDropCache[itemId] = pick
+        end
+    end
+    if not pick then
+        return nil
+    end
+    return L["Drop chance: %s (%s)"]:format(RateText(pick.rate), pick.name)
 end
 
 -- Un PNJ ou un objet du décor qui donne ou reprend une quête.
@@ -1532,9 +1745,9 @@ local function ObjectiveInfo(questId)
     for _, row in ipairs(items) do
         local itemId = type(row) == "table" and row[1]
         if type(itemId) == "number" then
-            local names, place = DropInfo(itemId)
+            local names, place, nameIds = DropInfo(itemId)
             if #names > 0 then
-                info.dropItem, info.dropNames, info.place = itemId, names, place
+                info.dropItem, info.dropNames, info.dropIds, info.place = itemId, names, nameIds, place
                 break
             end
         end
@@ -1624,8 +1837,8 @@ local function StaticPath(entry)
             }
             local startItem = IdList(startedBy[3])[1]
             if type(startItem) == "number" then
-                local names, place = DropInfo(startItem)
-                quest.startItem = { id = startItem, dropNames = names, place = place }
+                local names, place, nameIds = DropInfo(startItem)
+                quest.startItem = { id = startItem, dropNames = names, dropIds = nameIds, place = place }
             end
             quests[#quests + 1] = quest
         end
@@ -1878,7 +2091,7 @@ local function BuildPath(entry, link)
             else
                 now[#now + 1] = L['Get %s, then right-click it to start "%s".']:format(itemName, title)
                 if #item.dropNames > 0 then
-                    now[#now + 1] = L["Dropped by: %s"]:format(table.concat(item.dropNames, ", "))
+                    now[#now + 1] = L["Dropped by: %s"]:format(DropNamesText(item.dropNames, item.dropIds, item.id))
                     Where(item.place, item.dropNames[1])
                 end
             end
@@ -1901,7 +2114,7 @@ local function BuildPath(entry, link)
         end
         local objective = quest.objective or {}
         if objective.dropNames and #objective.dropNames > 0 then
-            now[#now + 1] = L["Dropped by: %s"]:format(table.concat(objective.dropNames, ", "))
+            now[#now + 1] = L["Dropped by: %s"]:format(DropNamesText(objective.dropNames, objective.dropIds, objective.dropItem))
         end
         local dungeonLine = DungeonLine(objective.dungeon)
         if dungeonLine then
@@ -2245,6 +2458,121 @@ end
 
 local Render, Refresh, SetGlow
 
+-- Fenêtre Métiers, collée à droite de la fenêtre principale : automatique
+-- (métiers appris par ce personnage) ou choix à la main.
+local professionsPanel
+
+local function RefreshProfessionsPanel()
+    local panel = professionsPanel
+    if not (panel and panel:IsShown()) then
+        return
+    end
+    local chosen = ChosenProfessions()
+    local shown = chosen or LearnedProfessions()
+    panel.auto:SetChecked(chosen == nil)
+    for _, box in ipairs(panel.boxes) do
+        box:SetChecked(shown[box.profession] == true)
+        if chosen then
+            box:Enable()
+            box.label:SetTextColor(1, 1, 1)
+        else
+            box:Disable()
+            box.label:SetTextColor(0.5, 0.5, 0.5)
+        end
+    end
+end
+
+local function BuildProfessionsPanel(parent)
+    if professionsPanel then
+        return professionsPanel
+    end
+    local panel = CreateFrame("Frame", "GearAutopilotProfessions", parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    panel:SetSize(240, 1)
+    panel:SetPoint("TOPLEFT", parent, "TOPRIGHT", 2, 0)
+    panel:SetFrameStrata("HIGH")
+    panel:EnableMouse(true)
+    local bg = panel:CreateTexture(nil, "BACKGROUND", nil, -8)
+    bg:SetAllPoints()
+    bg:SetColorTexture(PANEL_BG[1], PANEL_BG[2], PANEL_BG[3], PANEL_BG[4])
+    ApplyMetalEdge(panel, 16)
+
+    local close = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", 2, 2)
+
+    local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 14, -12)
+    title:SetText(L["Professions"])
+    title:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+
+    local textWidth = 240 - 28
+    local intro = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    intro:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
+    intro:SetWidth(textWidth)
+    intro:SetJustifyH("LEFT")
+    intro:SetText(L["Crafted items that bind when picked up are only suggested for these professions."])
+
+    local function MakeBox(anchor, x, y, text)
+        local box = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+        box:SetSize(24, 24)
+        box:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", x, y)
+        -- Notre propre texte : le nom du texte du modèle change selon les versions.
+        for _, key in ipairs({ "text", "Text" }) do
+            if Region(box[key]) then
+                box[key]:SetText("")
+            end
+        end
+        box.label = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        box.label:SetPoint("LEFT", box, "RIGHT", 2, 0)
+        box.label:SetPoint("RIGHT", panel, "RIGHT", -12, 0)
+        box.label:SetJustifyH("LEFT")
+        box.label:SetText(text)
+        return box
+    end
+
+    panel.auto = MakeBox(intro, 0, -8, L["This character's professions (automatic)"])
+    panel.auto:SetScript("OnClick", function(self)
+        if self:GetChecked() then
+            SetChosenProfessions(nil)
+        else
+            -- On part des métiers appris, à modifier ensuite.
+            SetChosenProfessions(LearnedProfessions())
+        end
+        RefreshProfessionsPanel()
+        Refresh()
+    end)
+
+    panel.boxes = {}
+    local anchor = panel.auto
+    for i, prof in ipairs(CRAFT_PROFESSIONS) do
+        local box = MakeBox(anchor, i == 1 and 16 or 0, i == 1 and -6 or 0, L[prof])
+        box.profession = prof
+        box:SetScript("OnClick", function(self)
+            local chosen = ChosenProfessions() or {}
+            chosen[self.profession] = self:GetChecked() and true or nil
+            SetChosenProfessions(chosen)
+            Refresh()
+        end)
+        panel.boxes[i] = box
+        anchor = box
+    end
+
+    panel:SetScript("OnShow", RefreshProfessionsPanel)
+    -- Hauteur : du haut jusqu'à la dernière case, plus la marge.
+    local introHeight = math.max(intro:GetStringHeight() or 0, 26)
+    panel:SetHeight(12 + 14 + 8 + introHeight + 8 + 24 * (#CRAFT_PROFESSIONS + 1) + 6 + 14)
+    panel:Hide()
+    professionsPanel = panel
+    return panel
+end
+
+local function ToggleProfessionsPanel()
+    if not UI then
+        return
+    end
+    local panel = BuildProfessionsPanel(UI)
+    panel:SetShown(not panel:IsShown())
+end
+
 local function BuildUI()
     if UI then
         return UI
@@ -2275,6 +2603,23 @@ local function BuildUI()
     frame:Hide()
     tinsert(UISpecialFrames, frame:GetName())
     SetupChrome(frame)
+
+    -- Métiers : dans la barre de titre, à gauche du bouton de fermeture.
+    frame.profBtn = CreateFrame("Button", "GearAutopilotProfessionsButton", frame, "UIPanelButtonTemplate")
+    frame.profBtn:SetSize(80, 18)
+    frame.profBtn:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -26, -2)
+    frame.profBtn:SetFrameLevel(frame:GetFrameLevel() + 10)
+    frame.profBtn:SetText(L["Professions"])
+    frame.profBtn:SetScript("OnClick", ToggleProfessionsPanel)
+    frame.profBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(L["Professions"])
+        GameTooltip:AddLine(L["Choose your professions: crafted items that bind when picked up are only suggested for them."], 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    frame.profBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
 
     -- Navigation entre les objectifs (1 = le meilleur).
     frame.prev = NavButton(frame, "Prev")
@@ -2668,7 +3013,12 @@ Render = function()
 
     SetWhyLines(frame, SkippedLines(result))
 
-    frame.descBody:SetText(DescriptionText(entry, path ~= nil))
+    local description = DescriptionText(entry, path ~= nil)
+    local dropLine = MainDropLine(entry)
+    if dropLine then
+        description = description ~= "" and (description .. "\n" .. dropLine) or dropLine
+    end
+    frame.descBody:SetText(description)
 
     -- Récompense : icône + nom, bordure à la couleur de la qualité.
     local reward = frame.reward
@@ -3278,6 +3628,7 @@ local function ShowHelp()
         L["/autopilot minimap: hide or show the minimap icon"],
         L["/autopilot alerts: chat alert when the main objective changes"],
         L["/autopilot tooltip: points gained in item tooltips"],
+        L["/autopilot professions: choose your professions (crafted items that bind when picked up)"],
         L["/autopilot reset: put the window back in the middle"],
         L["/autopilot status: versions and errors, to report a bug"],
     }) do
@@ -3302,6 +3653,15 @@ SlashCmdList.GEARAUTOPILOT = function(msg)
         local db = DB()
         db.tooltip = not db.tooltip
         Print(db.tooltip and L["Gain in item tooltips on."] or L["Gain in item tooltips off."])
+    elseif msg == "professions" or msg == "metiers" or msg == "métiers" then
+        if UI and UI:IsShown() then
+            ToggleProfessionsPanel()
+        else
+            Toggle()
+            if UI then
+                BuildProfessionsPanel(UI):Show()
+            end
+        end
     elseif msg == "reset" then
         ResetPosition()
     elseif msg == "status" or msg == "statut" then
@@ -3324,6 +3684,8 @@ events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 for _, event in ipairs({ "CHARACTER_POINTS_CHANGED", "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED" }) do
     pcall(events.RegisterEvent, events, event)
 end
+-- Métier appris ou oublié : les objets fabriqués liés changent (mode automatique).
+pcall(events.RegisterEvent, events, "SKILL_LINES_CHANGED")
 -- Quêtes et sacs : seule l'étape de la suite de quêtes change, on redessine
 -- la fenêtre (si elle est ouverte) sans tout recalculer.
 local PATH_EVENTS = {
@@ -3372,6 +3734,23 @@ events:SetScript("OnEvent", function(_, event)
         ScheduleRefresh(4)
     elseif event == "PLAYER_EQUIPMENT_CHANGED" then
         ScheduleRefresh(1)
+    elseif event == "SKILL_LINES_CHANGED" then
+        -- Arrive aussi à chaque point de compétence : on ne recalcule que si
+        -- la liste des métiers appris change, et seulement en automatique.
+        local learned = LearnedProfessions()
+        local key = {}
+        for _, prof in ipairs(CRAFT_PROFESSIONS) do
+            key[#key + 1] = learned[prof] and prof or ""
+        end
+        key = table.concat(key, ",")
+        if key ~= state.learnedKey then
+            local first = state.learnedKey == nil
+            state.learnedKey = key
+            RefreshProfessionsPanel()
+            if not first and not ChosenProfessions() then
+                ScheduleRefresh(2)
+            end
+        end
     elseif event == "GET_ITEM_INFO_RECEIVED" then
         if (state.pending or state.incomplete) and state.infoRefreshes < MAX_INFO_REFRESHES then
             state.infoRefreshes = state.infoRefreshes + 1

@@ -18,6 +18,8 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 - Two-handers are compared to main hand + off hand
 - When the objective is not GearQuest's #1, the window explains why
 - Skips items whose quest chain starts above your level (with QuestieDB, installed with Questie)
+- **Professions**: crafted items that bind when picked up are only suggested for your professions (the ones this character knows, or the ones you pick)
+- Drop chances of boss loot (with AtlasLoot Forever)
 - English and French
 
 Procs and "Use:" effects are not counted in the points. Mana and health per 5 sec are.
@@ -30,6 +32,7 @@ Procs and "Use:" effects are not counted in the points. Mana and health per 5 se
 | `/autopilot minimap` | hide or show the minimap icon |
 | `/autopilot alerts` | turn the chat alert on or off |
 | `/autopilot tooltip` | turn the tooltip gain on or off |
+| `/autopilot professions` | choose your professions (also `/autopilot metiers`, or the **Professions** button of the window) |
 | `/autopilot reset` | put the window back in the middle |
 | `/autopilot status` | versions and errors, to report a bug |
 
@@ -48,6 +51,7 @@ Gear Autopilot works without them; they make the quest chain guide more precise.
 | [Questie](https://www.curseforge.com/wow/addons/questie) (with QuestieDB) | who gives and takes each quest, who drops the items, coordinates, the **Arrow** and **Map** buttons, dungeon entrances; also skips items whose quest chain starts above your level |
 | [TomTom](https://www.curseforge.com/wow/addons/tomtom) | the direction arrow (without it, the Arrow button puts a pin on the game map) |
 | Forever Dungeon Journal | the dungeon level range |
+| [AtlasLoot Classic Forever](https://www.curseforge.com/wow/addons/atlasloot-forever) (with its Dungeons and Raids module) | boss drop chances, after the boss name and below the description (needs QuestieDB too, to know which creatures drop the item) |
 
 Made for WoW: Forever.
 

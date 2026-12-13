@@ -9,6 +9,9 @@ manual-changelog:
   filename: CHANGELOG.md
   markup-type: markdown
 
+required-dependencies:
+  - gearquest-forever
+
 optional-dependencies:
   - questie
   - tomtom

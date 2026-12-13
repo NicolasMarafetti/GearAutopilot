@@ -1,5 +1,9 @@
 # Gear Autopilot
 
+## 0.4.2
+
+- CurseForge lists GearQuest Forever as a required dependency again (0.4.1 only listed the optional ones).
+
 ## 0.4.1
 
 - Questie and TomTom are now listed as optional dependencies (Forever Dungeon Journal too, in the addon list). Gear Autopilot still works without them:

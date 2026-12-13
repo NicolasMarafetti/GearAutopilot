@@ -1,5 +1,16 @@
 # Gear Autopilot
 
+## 0.4.0
+
+- Items from a quest chain: two new sections under the points box.
+  - DO THIS NOW: the one thing to do right now, with who to see or kill and where (zone and coordinates). It follows your progress by itself: item to loot, item to right-click, quest to accept, objectives left (from your quest log), quest to turn in, reward to choose. Dungeon quests say which dungeon, its levels, and where its entrance is.
+  - HOW TO GET IT: every step of the chain, ticked when done, with an arrow on the current one.
+  - Arrow button: points TomTom at the place of the step, or puts a pin on the map without TomTom.
+  - Map button: opens the world map on the zone of the step, with a pin on the place (not during combat).
+  - Both buttons only show when the step has a place on a map (for a dungeon, its entrance).
+- Needs QuestieDB (installed with Questie) for who gives the quests and where they are; Questie for the arrow and dungeon entrances; Forever Dungeon Journal for dungeon levels. Without them the steps stay simpler.
+- The quest chain lines of GearQuest's description are no longer repeated below.
+
 ## 0.3.1
 
 - New points calculation, the same as GearQuest's ranking (its catalogue rules and your spec's weights), from the stats the game gives for the item. GearQuest's live score, used until now, had several errors:

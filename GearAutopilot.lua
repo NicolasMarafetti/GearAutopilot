@@ -32,6 +32,11 @@ local FRAME_HEIGHT = 540
 local getItemStats = (C_Item and C_Item.GetItemStats) or GetItemStats
 local getItemInfoInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
 local getAddOnMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+local getItemCountRaw = (C_Item and C_Item.GetItemCount) or GetItemCount
+local function getItemCount(itemId)
+    local ok, count = pcall(getItemCountRaw, itemId)
+    return ok and tonumber(count) or 0
+end
 
 local state = {
     results = nil,
@@ -1180,12 +1185,52 @@ local function StatDiffRows(result)
 end
 
 -- Le texte "comment l'obtenir" de GearQuest, tel qu'il l'affiche dans son journal.
-local function DescriptionText(entry)
+-- Les lignes de suite de quêtes de GearQuest ("Part of a quest chain." puis
+-- une ligne par quête) : leur position dans la description, pour les
+-- retirer quand le bloc "comment l'obtenir" les remplace.
+local function ChainLineRange(entry, lines)
+    local gq = _G.GearQuest
+    local gqL = gq and gq.L
+    if type(gqL) ~= "table" then
+        return nil
+    end
+    local ok, header = pcall(function()
+        return gqL["\nPart of a quest chain."]
+    end)
+    if not ok or type(header) ~= "string" then
+        return nil
+    end
+    local steps = GQCall("Data", "QuestChainSteps", entry)
+    if type(steps) ~= "table" then
+        return nil
+    end
+    local count = 0
+    for _, step in ipairs(steps) do
+        if type(step) == "table" and type(step[2]) == "string" and step[2] ~= "" then
+            count = count + 1
+        end
+    end
+    for i = 1, #lines do
+        if lines[i] == header then
+            return i, math.min(#lines, i + count)
+        end
+    end
+    return nil
+end
+
+local function DescriptionText(entry, skipChain)
     local lines = GQCall("Log", "BuildDetailLines", entry)
     if type(lines) == "table" and #lines > 0 then
         local parts = {}
+        local skipFrom, skipTo
+        if skipChain then
+            skipFrom, skipTo = ChainLineRange(entry, lines)
+        end
         for i = 1, #lines do
             local line = lines[i]
+            if skipFrom and i >= skipFrom and i <= skipTo then
+                line = nil
+            end
             if type(line) == "string" then
                 if i == 1 then
                     line = TL(line)
@@ -1224,6 +1269,777 @@ local function OpenInGearQuest(result)
         GQCall("Log", "Show")
         GQCall("Log", "SelectHunt", result.entry.id, true, result.entry)
     end
+end
+
+---------------------------------------------------------------------------
+-- Comment obtenir l'objet : les étapes de sa suite de quêtes, et ce qu'il
+-- faut faire maintenant. L'ordre des quêtes vient de GearQuest ; qui donne
+-- et reprend chaque quête, où sont les PNJ et qui laisse tomber les objets
+-- viennent de QuestieDB ; les cartes et les entrées des donjons viennent de
+-- Questie s'il est là ; la tranche de niveau des donjons vient de Forever
+-- Dungeon Journal s'il est là. Une donnée manquante donne une phrase plus
+-- simple, jamais une fausse indication.
+---------------------------------------------------------------------------
+
+local function Safe(fn, ...)
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok, a, b = pcall(fn, ...)
+    if ok then
+        return a, b
+    end
+    return nil
+end
+
+-- Un champ de QuestieDB : kind = "Quest", "Npc", "Item" ou "Object".
+local function DBGet(kind, id, key)
+    local db = QuestDB()
+    local entity = db and db[kind]
+    if type(entity) ~= "table" or type(id) ~= "number" then
+        return nil
+    end
+    return Safe(entity.Get, id, key)
+end
+
+local function IdList(value)
+    return type(value) == "table" and value or {}
+end
+
+-- Le module des zones de Questie (cartes, donjons). nil sans Questie, ou
+-- tant que Questie n'a pas fini de se préparer.
+local questieZonesReady = false
+local function QuestieZones()
+    local loader = _G.QuestieLoader
+    if not _G.Questie or type(loader) ~= "table" or type(loader.ImportModule) ~= "function" then
+        return nil
+    end
+    local zones = Safe(loader.ImportModule, loader, "ZoneDB")
+    if type(zones) ~= "table" or type(zones.GetUiMapIdByAreaId) ~= "function" then
+        return nil
+    end
+    -- Prêt quand Dun Morogh (zone 1) a bien une carte.
+    if not questieZonesReady then
+        questieZonesReady = Safe(zones.GetUiMapIdByAreaId, zones, 1) ~= nil
+    end
+    return questieZonesReady and zones or nil
+end
+
+local function UiMapForArea(areaId)
+    local zones = QuestieZones()
+    local uiMapId = zones and Safe(zones.GetUiMapIdByAreaId, zones, areaId)
+    if type(uiMapId) == "number" and uiMapId > 0 then
+        return uiMapId
+    end
+    return nil
+end
+
+local function AreaName(areaId)
+    if type(areaId) ~= "number" or areaId <= 0 then
+        return nil
+    end
+    local name = C_Map and Safe(C_Map.GetAreaInfo, areaId)
+    if type(name) == "string" and name ~= "" then
+        return name
+    end
+    local zones = QuestieZones()
+    name = zones and Safe(zones.GetLocalizedDungeonName, zones, areaId)
+    if type(name) == "string" and name ~= "" then
+        return name
+    end
+    return nil
+end
+
+local function IsDungeonArea(areaId)
+    local zones = QuestieZones()
+    return zones and Safe(zones.IsDungeonZone, areaId) == true or false
+end
+
+-- Donjon de Forever Dungeon Journal qui contient cette quête : nom et niveaux.
+local journalIndex
+local function JournalDungeon(questId)
+    if not journalIndex then
+        journalIndex = {}
+        local fdj = _G.ForeverDungeonJournal_NS
+        local db = type(fdj) == "table" and type(fdj.DB) == "table" and fdj.DB or nil
+        if db then
+            for name, dungeon in pairs(db) do
+                if type(dungeon) == "table" and type(dungeon.quests) == "table" then
+                    for _, quest in ipairs(dungeon.quests) do
+                        if type(quest) == "table" and type(quest.id) == "number" then
+                            journalIndex[quest.id] = { name = name, level = dungeon.level }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return journalIndex[questId]
+end
+
+local function NpcName(id)
+    local name = DBGet("Npc", id, "name")
+    return type(name) == "string" and name ~= "" and name or nil
+end
+
+local function ObjectName(id)
+    local name = DBGet("Object", id, "name")
+    return type(name) == "string" and name ~= "" and name or nil
+end
+
+local function ItemNameById(id)
+    local name = GetItemInfo(id)
+    if not name then
+        name = DBGet("Item", id, "name")
+    end
+    return type(name) == "string" and name ~= "" and name or L["Item %d"]:format(id)
+end
+
+local function QuestTitle(questId, fallback)
+    return GQCall("Data", "QuestStepTitle", questId, fallback) or fallback or ("#" .. tostring(questId))
+end
+
+-- La zone où une créature (ou un objet du décor) apparaît le plus, et le
+-- point le plus proche du centre de ses apparitions. Questie note
+-- {-1, -1} pour ce qui est dans un donjon.
+local function BestSpot(spawns)
+    if type(spawns) ~= "table" then
+        return nil, 0
+    end
+    local bestArea, bestList, total = nil, nil, 0
+    for areaId, list in pairs(spawns) do
+        if type(list) == "table" then
+            total = total + #list
+            if #list > 0 and (not bestList or #list > #bestList or (#list == #bestList and tostring(areaId) < tostring(bestArea))) then
+                bestArea, bestList = areaId, list
+            end
+        end
+    end
+    if not bestList then
+        return nil, 0
+    end
+    local sx, sy, n = 0, 0, 0
+    for _, p in ipairs(bestList) do
+        if type(p) == "table" and type(p[1]) == "number" and type(p[2]) == "number" and p[1] >= 0 then
+            sx, sy, n = sx + p[1], sy + p[2], n + 1
+        end
+    end
+    if n == 0 then
+        return { areaId = bestArea }, total
+    end
+    local cx, cy = sx / n, sy / n
+    local best, bestDistance
+    for _, p in ipairs(bestList) do
+        if type(p) == "table" and type(p[1]) == "number" and type(p[2]) == "number" and p[1] >= 0 then
+            local distance = (p[1] - cx) ^ 2 + (p[2] - cy) ^ 2
+            if not bestDistance or distance < bestDistance then
+                best, bestDistance = p, distance
+            end
+        end
+    end
+    return { areaId = bestArea, x = best[1], y = best[2] }, total
+end
+
+-- Transforme un point de QuestieDB en lieu affichable. Dans un donjon, le
+-- lieu devient l'entrée du donjon (si Questie la connaît).
+local function MakePlace(spot)
+    if not spot or type(spot.areaId) ~= "number" then
+        return nil
+    end
+    local place = { areaId = spot.areaId, x = spot.x, y = spot.y }
+    if IsDungeonArea(spot.areaId) then
+        place.dungeonArea = spot.areaId
+        place.x, place.y = nil, nil
+        local zones = QuestieZones()
+        local entrances = zones and Safe(zones.GetDungeonLocation, zones, spot.areaId)
+        local entrance = type(entrances) == "table" and entrances[1]
+        if type(entrance) == "table" and type(entrance[1]) == "number" and type(entrance[2]) == "number" then
+            place.areaId, place.x, place.y = entrance[1], entrance[2], entrance[3]
+            place.entrance = true
+        end
+    end
+    if place.x and place.x < 0 then
+        place.x, place.y = nil, nil
+    end
+    return place
+end
+
+-- Parmi des créatures (ou des objets du décor) : leurs noms, les plus
+-- fréquentes d'abord, et où trouver la plus fréquente.
+local function FindAmong(ids, kind)
+    local found = {}
+    for i = 1, math.min(#ids, 25) do
+        local id = ids[i]
+        if type(id) == "number" then
+            local spot, count = BestSpot(DBGet(kind, id, "spawns"))
+            found[#found + 1] = { id = id, spot = spot, count = count }
+        end
+    end
+    table.sort(found, function(a, b)
+        if a.count ~= b.count then
+            return a.count > b.count
+        end
+        return a.id < b.id
+    end)
+    local names, seen, place = {}, {}, nil
+    for _, f in ipairs(found) do
+        local name = kind == "Npc" and NpcName(f.id) or ObjectName(f.id)
+        if name and not seen[name] and #names < 3 then
+            seen[name] = true
+            names[#names + 1] = name
+        end
+        if not place and f.spot then
+            place = MakePlace(f.spot)
+        end
+    end
+    return names, place
+end
+
+-- Qui laisse tomber un objet, et où.
+local function DropInfo(itemId)
+    local names, place = FindAmong(IdList(DBGet("Item", itemId, "npcDrops")), "Npc")
+    if #names == 0 then
+        names, place = FindAmong(IdList(DBGet("Item", itemId, "objectDrops")), "Object")
+    end
+    return names, place
+end
+
+-- Un PNJ ou un objet du décor qui donne ou reprend une quête.
+local function QuestGiver(list)
+    list = IdList(list)
+    local npcs, objects = IdList(list[1]), IdList(list[2])
+    if #npcs > 0 then
+        local names, place = FindAmong(npcs, "Npc")
+        if names[1] then
+            return { name = names[1], place = place }
+        end
+    end
+    if #objects > 0 then
+        local names, place = FindAmong(objects, "Object")
+        if names[1] then
+            return { name = names[1], place = place, object = true }
+        end
+    end
+    return nil
+end
+
+-- Où faire les objectifs d'une quête : créatures à tuer, objets à
+-- ramasser (et qui les laisse tomber), point d'arrivée, sinon la zone.
+local function ObjectiveInfo(questId)
+    local info = {}
+    local objectives = IdList(DBGet("Quest", questId, "objectives"))
+    local creatures, objects, items, killCredit = IdList(objectives[1]), IdList(objectives[2]), IdList(objectives[3]), IdList(objectives[5])
+    for _, row in ipairs(items) do
+        local itemId = type(row) == "table" and row[1]
+        if type(itemId) == "number" then
+            local names, place = DropInfo(itemId)
+            if #names > 0 then
+                info.dropItem, info.dropNames, info.place = itemId, names, place
+                break
+            end
+        end
+    end
+    if not info.place then
+        local ids = {}
+        for _, row in ipairs(creatures) do
+            ids[#ids + 1] = type(row) == "table" and row[1] or nil
+        end
+        for _, row in ipairs(killCredit) do
+            for _, id in ipairs(IdList(type(row) == "table" and row[1])) do
+                ids[#ids + 1] = id
+            end
+        end
+        if #ids > 0 then
+            local names, place = FindAmong(ids, "Npc")
+            info.targetNames, info.place = names, place
+        end
+    end
+    if not info.place and #objects > 0 then
+        local ids = {}
+        for _, row in ipairs(objects) do
+            ids[#ids + 1] = type(row) == "table" and row[1] or nil
+        end
+        local names, place = FindAmong(ids, "Object")
+        info.objectNames, info.place = names, place
+    end
+    if not info.place then
+        local trigger = DBGet("Quest", questId, "triggerEnd")
+        if type(trigger) == "table" then
+            info.place = MakePlace((BestSpot(trigger[2])))
+        end
+    end
+    local zoneOrSort = DBGet("Quest", questId, "zoneOrSort")
+    if not info.place and type(zoneOrSort) == "number" and zoneOrSort > 0 then
+        info.place = MakePlace({ areaId = zoneOrSort })
+    end
+    -- Le donjon : par le lieu, sinon par la zone de la quête, sinon par le
+    -- journal des donjons.
+    local dungeonArea = info.place and info.place.dungeonArea
+    if not dungeonArea and type(zoneOrSort) == "number" and zoneOrSort > 0 and IsDungeonArea(zoneOrSort) then
+        dungeonArea = zoneOrSort
+    end
+    local journal = JournalDungeon(questId)
+    if dungeonArea or journal then
+        info.dungeon = {
+            name = (dungeonArea and AreaName(dungeonArea)) or (journal and journal.name),
+            level = journal and journal.level,
+        }
+    end
+    return info
+end
+
+-- Les données fixes d'une suite de quêtes, gardées par objet.
+local pathCache = {}
+
+local function StaticPath(entry)
+    if not entry or not entry.itemId then
+        return nil
+    end
+    local src = entry.sourceType
+    if _G.GearQuest and type(_G.GearQuest.NormalizeSourceType) == "function" then
+        src = Safe(_G.GearQuest.NormalizeSourceType, _G.GearQuest, src or "") or src
+    end
+    if src ~= "quest_reward" then
+        return nil
+    end
+    local steps = GQCall("Data", "QuestChainSteps", entry, 1)
+    if type(steps) ~= "table" or #steps == 0 then
+        return nil
+    end
+    local key = entry.itemId .. "|" .. tostring(steps)
+    if pathCache[key] then
+        return pathCache[key]
+    end
+    local quests = {}
+    for _, step in ipairs(steps) do
+        local questId = type(step) == "table" and tonumber(step[1])
+        if questId then
+            local startedBy = IdList(DBGet("Quest", questId, "startedBy"))
+            local quest = {
+                id = questId,
+                name = type(step[2]) == "string" and step[2] or nil,
+                starter = QuestGiver(startedBy),
+                finisher = QuestGiver(DBGet("Quest", questId, "finishedBy")),
+                objective = ObjectiveInfo(questId),
+            }
+            local startItem = IdList(startedBy[3])[1]
+            if type(startItem) == "number" then
+                local names, place = DropInfo(startItem)
+                quest.startItem = { id = startItem, dropNames = names, place = place }
+            end
+            quests[#quests + 1] = quest
+        end
+    end
+    if #quests == 0 then
+        return nil
+    end
+    local path = { quests = quests }
+    -- Questie prépare ses cartes après la connexion : tant qu'il n'est pas
+    -- prêt, on ne garde pas le résultat (les donjons seraient mal placés).
+    if QuestieZones() or not _G.Questie then
+        pathCache[key] = path
+    end
+    return path
+end
+
+-- Où en est le joueur pour une quête : faite, dans le journal, prête à
+-- être rendue, objectifs qui restent.
+local completedCache
+
+local function IsQuestDone(questId)
+    if C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted then
+        return Safe(C_QuestLog.IsQuestFlaggedCompleted, questId) == true
+    end
+    if not completedCache and GetQuestsCompleted then
+        completedCache = Safe(GetQuestsCompleted) or {}
+    end
+    return completedCache and completedCache[questId] and true or false
+end
+
+local function QuestLogIndex(questId)
+    if C_QuestLog and C_QuestLog.GetLogIndexForQuestID then
+        local index = Safe(C_QuestLog.GetLogIndexForQuestID, questId)
+        if type(index) == "number" and index > 0 then
+            return index
+        end
+        if C_QuestLog.IsOnQuest then
+            return nil
+        end
+    end
+    local count = (C_QuestLog and C_QuestLog.GetNumQuestLogEntries and Safe(C_QuestLog.GetNumQuestLogEntries))
+        or (GetNumQuestLogEntries and Safe(GetNumQuestLogEntries)) or 0
+    for i = 1, count do
+        local id
+        if C_QuestLog and C_QuestLog.GetInfo then
+            local info = Safe(C_QuestLog.GetInfo, i)
+            id = type(info) == "table" and not info.isHeader and info.questID
+        elseif GetQuestLogTitle then
+            local _, _, _, isHeader, _, _, _, questIdAt = GetQuestLogTitle(i)
+            id = not isHeader and questIdAt
+        end
+        if id == questId then
+            return i
+        end
+    end
+    return nil
+end
+
+-- Objectifs pas encore faits (textes du journal de quêtes).
+local function OpenObjectives(questId, logIndex)
+    local left, total = {}, 0
+    local list = C_QuestLog and C_QuestLog.GetQuestObjectives and Safe(C_QuestLog.GetQuestObjectives, questId)
+    if type(list) == "table" then
+        for _, objective in ipairs(list) do
+            if type(objective) == "table" and type(objective.text) == "string" and objective.text ~= "" then
+                total = total + 1
+                if not objective.finished then
+                    left[#left + 1] = objective.text
+                end
+            end
+        end
+    elseif logIndex and GetNumQuestLeaderBoards and GetQuestLogLeaderBoard then
+        for i = 1, (Safe(GetNumQuestLeaderBoards, logIndex) or 0) do
+            local text, _, finished = GetQuestLogLeaderBoard(i, logIndex)
+            if type(text) == "string" and text ~= "" then
+                total = total + 1
+                if not finished then
+                    left[#left + 1] = text
+                end
+            end
+        end
+    end
+    return left, total
+end
+
+local function QuestReady(questId, logIndex)
+    if C_QuestLog then
+        if C_QuestLog.ReadyForTurnIn and Safe(C_QuestLog.ReadyForTurnIn, questId) == true then
+            return true
+        end
+        if C_QuestLog.IsComplete and Safe(C_QuestLog.IsComplete, questId) == true then
+            return true
+        end
+    end
+    if logIndex and GetQuestLogTitle and not (C_QuestLog and C_QuestLog.GetInfo) then
+        local _, _, _, _, _, isComplete = GetQuestLogTitle(logIndex)
+        if isComplete == 1 then
+            return true
+        end
+    end
+    local left, total = OpenObjectives(questId, logIndex)
+    return total == 0 or #left == 0
+end
+
+local function Coords(x, y)
+    if ns.IsFrench() then
+        return FormatNumber(x) .. " ; " .. FormatNumber(y)
+    end
+    return FormatNumber(x) .. ", " .. FormatNumber(y)
+end
+
+-- "Dun Morogh (64.9, 58.5)", ou "entrée à Ironforge (27.6, 47.8)".
+local function PlaceText(place)
+    if not place then
+        return nil
+    end
+    local zone = AreaName(place.areaId)
+    if not zone then
+        return nil
+    end
+    local text = zone
+    if place.x and place.y then
+        text = text .. " (" .. Coords(place.x, place.y) .. ")"
+    end
+    if place.entrance then
+        text = L["entrance in %s"]:format(text)
+    end
+    return text
+end
+
+-- Une cible pour la flèche, si on connaît la carte et les coordonnées.
+local function ArrowTarget(place, title)
+    if not (place and place.x and place.y) then
+        return nil
+    end
+    local uiMapId = UiMapForArea(place.areaId)
+    if not uiMapId then
+        return nil
+    end
+    return { uiMapId = uiMapId, x = place.x, y = place.y, title = title, where = PlaceText(place) }
+end
+
+local function DungeonLine(dungeon)
+    if not (dungeon and dungeon.name) then
+        return nil
+    end
+    if type(dungeon.level) == "string" and dungeon.level ~= "" then
+        return L["Dungeon %s (%s): go in a group."]:format(dungeon.name, dungeon.level)
+    end
+    return L["Dungeon %s: go in a group."]:format(dungeon.name)
+end
+
+-- Ce qu'il faut faire maintenant, et la liste des étapes avec leur état.
+-- Renvoie nil si l'objet ne vient pas d'une suite de quêtes connue.
+local function BuildPath(entry, link)
+    local path = StaticPath(entry)
+    if not path then
+        return nil
+    end
+    completedCache = nil
+    local quests = path.quests
+    local rewardName = ItemName(entry, link)
+
+    -- État de chaque quête. Une quête plus loin dans la suite, faite ou en
+    -- cours, veut dire que celles d'avant sont faites.
+    local states, furthest = {}, 0
+    for i, quest in ipairs(quests) do
+        local logIndex = QuestLogIndex(quest.id)
+        local done = IsQuestDone(quest.id)
+        states[i] = { done = done, logIndex = logIndex }
+        if done or logIndex then
+            furthest = i
+        end
+    end
+    for i = 1, furthest - 1 do
+        states[i].done = true
+        states[i].logIndex = nil
+    end
+
+    local current
+    for i = 1, #quests do
+        if not states[i].done then
+            current = i
+            break
+        end
+    end
+
+    -- Liste des étapes.
+    local lines = {}
+    local function AddLine(text, status)
+        lines[#lines + 1] = { text = text, status = status }
+    end
+    for i, quest in ipairs(quests) do
+        local title = QuestTitle(quest.id, quest.name)
+        local st = states[i]
+        local questStatus = (st.done and "done") or (i == current and "current") or "todo"
+        if quest.startItem then
+            local have = getItemCount(quest.startItem.id) > 0
+            local itemDone = st.done or st.logIndex ~= nil or have
+            AddLine(L["Get %s"]:format(ItemNameById(quest.startItem.id)),
+                (itemDone and "done") or (i == current and "current") or "todo")
+            if i == current and not itemDone then
+                questStatus = "todo"
+            end
+        end
+        local suffix
+        local dungeon = quest.objective and quest.objective.dungeon
+        if dungeon and dungeon.name then
+            suffix = L["dungeon %s"]:format(dungeon.name)
+            if type(dungeon.level) == "string" and dungeon.level ~= "" then
+                suffix = suffix .. " (" .. dungeon.level .. ")"
+            end
+        elseif quest.finisher then
+            suffix = quest.finisher.name
+        end
+        AddLine(suffix and (title .. " – " .. suffix) or title, questStatus)
+    end
+    local lastState = states[#quests]
+    local readyLast = current == #quests and lastState.logIndex and QuestReady(quests[#quests].id, lastState.logIndex)
+    if readyLast then
+        lines[#lines].status = "done"
+    end
+    AddLine(L["Choose %s"]:format(rewardName),
+        (lastState.done and "done") or (readyLast and "current") or "todo")
+
+    -- Ce qu'il faut faire maintenant.
+    local now, target = {}, nil
+    if not current then
+        now[#now + 1] = L["Quest chain done."]
+        return { now = now, lines = lines }
+    end
+    local quest = quests[current]
+    local st = states[current]
+    local title = QuestTitle(quest.id, quest.name)
+    local function Where(place, label)
+        local text = PlaceText(place)
+        if text then
+            now[#now + 1] = L["Where: %s"]:format(text)
+            target = target or ArrowTarget(place, label)
+        end
+    end
+
+    if not st.logIndex then
+        -- La quête n'est pas encore prise.
+        local item = quest.startItem
+        if item then
+            local itemName = ItemNameById(item.id)
+            if getItemCount(item.id) > 0 then
+                now[#now + 1] = L['Right-click %s in your bags to start "%s".']:format(itemName, title)
+            else
+                now[#now + 1] = L['Get %s, then right-click it to start "%s".']:format(itemName, title)
+                if #item.dropNames > 0 then
+                    now[#now + 1] = L["Dropped by: %s"]:format(table.concat(item.dropNames, ", "))
+                    Where(item.place, item.dropNames[1])
+                end
+            end
+        elseif quest.starter then
+            if quest.starter.object then
+                now[#now + 1] = L['Start "%s" at %s.']:format(title, quest.starter.name)
+            else
+                now[#now + 1] = L['Accept "%s" from %s.']:format(title, quest.starter.name)
+            end
+            Where(quest.starter.place, quest.starter.name)
+        else
+            now[#now + 1] = L['Accept the quest "%s".']:format(title)
+        end
+    elseif not QuestReady(quest.id, st.logIndex) then
+        -- Objectifs à faire.
+        now[#now + 1] = L['Do "%s":']:format(title)
+        local left = OpenObjectives(quest.id, st.logIndex)
+        for _, text in ipairs(left) do
+            now[#now + 1] = "  - " .. text
+        end
+        local objective = quest.objective or {}
+        if objective.dropNames and #objective.dropNames > 0 then
+            now[#now + 1] = L["Dropped by: %s"]:format(table.concat(objective.dropNames, ", "))
+        end
+        local dungeonLine = DungeonLine(objective.dungeon)
+        if dungeonLine then
+            now[#now + 1] = dungeonLine
+        end
+        local label = (objective.dropNames and objective.dropNames[1])
+            or (objective.targetNames and objective.targetNames[1])
+            or (objective.objectNames and objective.objectNames[1])
+            or (objective.dungeon and objective.dungeon.name) or title
+        Where(objective.place, label)
+    else
+        -- Prête à être rendue.
+        if quest.finisher then
+            now[#now + 1] = L['Turn in "%s" to %s.']:format(title, quest.finisher.name)
+            Where(quest.finisher.place, quest.finisher.name)
+        else
+            now[#now + 1] = L['Turn in "%s".']:format(title)
+        end
+        if current == #quests then
+            now[#now + 1] = L["Then choose %s as your reward."]:format(rewardName)
+        end
+    end
+    return { now = now, lines = lines, target = target }
+end
+
+-- Repère sur le lieu d'une étape : un point TomTom s'il est là (avec la
+-- flèche si withArrow), sinon le repère de la carte du jeu. Un seul repère
+-- de Gear Autopilot à la fois. Renvoie "tomtom", "pin" ou nil.
+local markerUid
+
+local function AddMarker(target, withArrow)
+    local tomtom = _G.TomTom
+    if type(tomtom) == "table" and type(tomtom.AddWaypoint) == "function" then
+        if markerUid and type(tomtom.RemoveWaypoint) == "function" then
+            pcall(tomtom.RemoveWaypoint, tomtom, markerUid)
+        end
+        local ok, uid = pcall(tomtom.AddWaypoint, tomtom, target.uiMapId, target.x / 100, target.y / 100, {
+            title = target.title,
+            from = "Gear Autopilot",
+            persistent = false,
+            minimap = true,
+            world = true,
+            crazy = withArrow and true or false,
+        })
+        if ok and uid then
+            markerUid = uid
+            return "tomtom"
+        end
+    end
+    if C_Map and C_Map.SetUserWaypoint and UiMapPoint and UiMapPoint.CreateFromCoordinates then
+        local ok = pcall(function()
+            C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(target.uiMapId, target.x / 100, target.y / 100))
+            if withArrow and C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then
+                C_SuperTrack.SetSuperTrackedUserWaypoint(true)
+            end
+        end)
+        if ok then
+            return "pin"
+        end
+    end
+    return nil
+end
+
+local function PointArrow(target)
+    if not target then
+        Print(L["No map position for this step."])
+        return
+    end
+    local where = target.where or ""
+    local kind = AddMarker(target, true)
+    if kind == "tomtom" then
+        Print(L["Arrow to: %s"]:format(where))
+    elseif kind == "pin" then
+        Print(L["Map pin on: %s"]:format(where))
+    else
+        Print(L["Go to: %s"]:format(where))
+    end
+end
+
+-- Ouvre la carte du monde sur la zone de l'étape, avec un repère au lieu.
+local function OpenMapAt(target)
+    if not target then
+        Print(L["No map position for this step."])
+        return
+    end
+    -- La carte du monde ne s'ouvre pas par un add-on pendant un combat.
+    if InCombatLockdown and InCombatLockdown() then
+        Print(L["The map can't be opened during combat."])
+        return
+    end
+    AddMarker(target, false)
+    local map = _G.WorldMapFrame
+    local opened = false
+    if type(_G.OpenWorldMap) == "function" then
+        opened = pcall(_G.OpenWorldMap, target.uiMapId)
+    end
+    if not opened and type(map) == "table" then
+        opened = pcall(function()
+            if not map:IsShown() then
+                if ShowUIPanel then
+                    ShowUIPanel(map)
+                else
+                    map:Show()
+                end
+            end
+            map:SetMapID(target.uiMapId)
+        end)
+    end
+    if opened and type(map) == "table" and map.IsShown and map:IsShown() then
+        -- La carte au-dessus de la fenêtre de Gear Autopilot.
+        if UI and UI:IsShown() and type(map.Raise) == "function" then
+            pcall(map.Raise, map)
+        end
+        Print(L["Map: %s"]:format(target.where or ""))
+    else
+        Print(L["Go to: %s"]:format(target.where or ""))
+    end
+end
+
+local PATH_MARKS = {
+    done = "|TInterface\\RaidFrame\\ReadyCheck-Ready:12:12:0:0|t ",
+    current = "|TInterface\\Buttons\\UI-SpellbookIcon-NextPage-Up:16:16:0:0|t ",
+}
+
+local function PathLinesText(lines)
+    local out = {}
+    for i, line in ipairs(lines) do
+        local text = i .. ". " .. line.text
+        if line.status == "done" then
+            text = PATH_MARKS.done .. "|cff1a5e1a" .. text .. "|r"
+        elseif line.status == "current" then
+            text = PATH_MARKS.current .. text
+        else
+            text = "|cff6b5a45" .. text .. "|r"
+        end
+        out[#out + 1] = text
+    end
+    return table.concat(out, "\n")
 end
 
 ---------------------------------------------------------------------------
@@ -1524,6 +2340,60 @@ local function BuildUI()
         GameTooltip:Hide()
     end)
 
+    -- Suite de quêtes : ce qu'il faut faire maintenant, puis toutes les étapes.
+    frame.nowHeader = CreateHeader(child, L["DO THIS NOW"])
+    frame.nowHeader:SetPoint("TOPLEFT", frame.rankBox, "BOTTOMLEFT", 0, -14)
+    frame.nowBody = CreateBody(child)
+    frame.nowBody:SetPoint("TOPLEFT", frame.nowHeader, "BOTTOMLEFT", 0, -6)
+    frame.nowBody:SetWidth(textWidth)
+
+    frame.arrowBtn = CreateFrame("Button", "GearAutopilotArrowButton", child, "UIPanelButtonTemplate")
+    frame.arrowBtn:SetSize(76, 20)
+    frame.arrowBtn:SetPoint("LEFT", frame.nowHeader, "LEFT", textWidth - 76, 0)
+    frame.arrowBtn:SetText(L["Arrow"])
+    frame.arrowBtn:SetScript("OnClick", function(self)
+        PointArrow(self.target)
+    end)
+    frame.arrowBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(L["Arrow"])
+        GameTooltip:AddLine(L["Points an arrow at the place of this step (TomTom if installed, otherwise a pin on the map)."], 1, 1, 1, true)
+        if self.target and self.target.where then
+            GameTooltip:AddLine(self.target.where, 1, 0.82, 0, true)
+        end
+        GameTooltip:Show()
+    end)
+    frame.arrowBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
+    frame.mapBtn = CreateFrame("Button", "GearAutopilotMapButton", child, "UIPanelButtonTemplate")
+    frame.mapBtn:SetSize(76, 20)
+    frame.mapBtn:SetPoint("RIGHT", frame.arrowBtn, "LEFT", -4, 0)
+    frame.mapBtn:SetText(L["Map"])
+    frame.mapBtn:SetScript("OnClick", function(self)
+        OpenMapAt(self.target)
+    end)
+    frame.mapBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(L["Map"])
+        GameTooltip:AddLine(L["Opens the world map on the place of this step, with a pin on it."], 1, 1, 1, true)
+        if self.target and self.target.where then
+            GameTooltip:AddLine(self.target.where, 1, 0.82, 0, true)
+        end
+        GameTooltip:Show()
+    end)
+    frame.mapBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
+    frame.pathHeader = CreateHeader(child, L["HOW TO GET IT"])
+    frame.pathHeader:SetPoint("TOPLEFT", frame.nowBody, "BOTTOMLEFT", 0, -14)
+    frame.pathBody = CreateBody(child)
+    frame.pathBody:SetPoint("TOPLEFT", frame.pathHeader, "BOTTOMLEFT", 0, -6)
+    frame.pathBody:SetWidth(textWidth)
+    frame.pathBody:SetSpacing(3)
+
     frame.gainHeader = CreateHeader(child, L["GAIN"])
     frame.gainHeader:SetPoint("TOPLEFT", frame.rankBox, "BOTTOMLEFT", 0, -14)
     frame.gainBody = CreateBody(child)
@@ -1632,7 +2502,33 @@ local function SetDetailShown(frame, shown)
     if not shown then
         frame.whyHeader:Hide()
         frame.whyBody:Hide()
+        for _, key in ipairs({ "nowHeader", "nowBody", "arrowBtn", "mapBtn", "pathHeader", "pathBody" }) do
+            frame[key]:Hide()
+        end
     end
+end
+
+-- Les blocs "à faire maintenant" et "comment l'obtenir", entre l'encadré des
+-- points et GAIN. path = nil : rien à montrer, GAIN remonte.
+local function SetPath(frame, path)
+    local shown = path ~= nil
+    for _, key in ipairs({ "nowHeader", "nowBody", "pathHeader", "pathBody" }) do
+        frame[key]:SetShown(shown)
+    end
+    frame.gainHeader:ClearAllPoints()
+    -- Flèche et carte : seulement quand l'étape a un lieu sur une carte.
+    local target = shown and path.target or nil
+    for _, button in ipairs({ frame.arrowBtn, frame.mapBtn }) do
+        button.target = target
+        button:SetShown(target ~= nil)
+    end
+    if not shown then
+        frame.gainHeader:SetPoint("TOPLEFT", frame.rankBox, "BOTTOMLEFT", 0, -14)
+        return
+    end
+    frame.nowBody:SetText(table.concat(path.now, "\n"))
+    frame.pathBody:SetText(PathLinesText(path.lines))
+    frame.gainHeader:SetPoint("TOPLEFT", frame.pathBody, "BOTTOMLEFT", 0, -14)
 end
 
 -- Les lignes de stats de GAIN : texte à gauche, points alignés à droite.
@@ -1747,6 +2643,9 @@ Render = function()
     frame.rankBox.text:SetText(SlotLabel(result.slotName) .. "  ·  |cffffd100+" .. FormatNumber(result.gain) .. " pts|r")
     frame.rankBox:SetWidth((frame.rankBox.text:GetStringWidth() or 120) + 16)
 
+    local path = BuildPath(entry, result.targetLink)
+    SetPath(frame, path)
+
     -- Gain : ce qu'il remplace, puis les stats gagnées et perdues.
     local replaced = {}
     for i = 1, #result.baseLinks do
@@ -1769,7 +2668,7 @@ Render = function()
 
     SetWhyLines(frame, SkippedLines(result))
 
-    frame.descBody:SetText(DescriptionText(entry))
+    frame.descBody:SetText(DescriptionText(entry, path ~= nil))
 
     -- Récompense : icône + nom, bordure à la couleur de la qualité.
     local reward = frame.reward
@@ -2425,7 +3324,35 @@ events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 for _, event in ipairs({ "CHARACTER_POINTS_CHANGED", "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED" }) do
     pcall(events.RegisterEvent, events, event)
 end
+-- Quêtes et sacs : seule l'étape de la suite de quêtes change, on redessine
+-- la fenêtre (si elle est ouverte) sans tout recalculer.
+local PATH_EVENTS = {
+    QUEST_ACCEPTED = true,
+    QUEST_TURNED_IN = true,
+    QUEST_REMOVED = true,
+    QUEST_LOG_UPDATE = true,
+    BAG_UPDATE_DELAYED = true,
+}
+for event in pairs(PATH_EVENTS) do
+    pcall(events.RegisterEvent, events, event)
+end
+local pathRenderScheduled = false
+local function SchedulePathRender()
+    if pathRenderScheduled or not (UI and UI:IsShown()) then
+        return
+    end
+    pathRenderScheduled = true
+    C_Timer.After(0.5, function()
+        pathRenderScheduled = false
+        Render()
+    end)
+end
+
 events:SetScript("OnEvent", function(_, event)
+    if PATH_EVENTS[event] then
+        SchedulePathRender()
+        return
+    end
     if event ~= "GET_ITEM_INFO_RECEIVED" then
         state.infoRefreshes = 0
     end

@@ -774,6 +774,153 @@ local function QuestDB()
     return questDB
 end
 
+-- Les étapes de la suite de quêtes, prérequis compris (voir plus bas). Le
+-- reste est dans un bloc do ... end : Lua limite le fichier à 200 variables
+-- locales.
+local ChainSteps
+do
+
+-- Un champ d'une quête dans QuestieDB (nil sans QuestieDB).
+local function QuestField(questId, key)
+    local db = QuestDB()
+    if not db or type(questId) ~= "number" then
+        return nil
+    end
+    local ok, value = pcall(db.Quest.Get, questId, key)
+    if ok then
+        return value
+    end
+    return nil
+end
+
+-- La quête est-elle ouverte à ta race et à ta classe ? Les masques de
+-- QuestieDB dépassent 32 bits : on calcule sans la bibliothèque bit.
+local function MaskHas(mask, id)
+    if type(mask) ~= "number" or mask <= 0 or type(id) ~= "number" or id <= 0 then
+        return true
+    end
+    return math.floor(mask / 2 ^ (id - 1)) % 2 == 1
+end
+
+local function QuestFitsPlayer(questId)
+    local _, _, raceId = UnitRace("player")
+    local _, _, classId = UnitClass("player")
+    return MaskHas(QuestField(questId, "requiredRaces"), raceId)
+        and MaskHas(QuestField(questId, "requiredClasses"), classId)
+end
+
+local function QuestIds(value)
+    local ids = {}
+    if type(value) == "table" then
+        for _, id in ipairs(value) do
+            if type(id) == "number" and id > 0 then
+                ids[#ids + 1] = id
+            end
+        end
+    end
+    return ids
+end
+
+-- Les quêtes à faire avant celle-ci, d'après QuestieDB : toutes celles de
+-- preQuestGroup ; pour preQuestSingle (une seule suffit), celle déjà dans la
+-- suite, sinon la seule ouverte au joueur. S'il y a le choix, on n'en
+-- ajoute aucune plutôt que de deviner. Jamais une quête d'introduction :
+-- elle est facultative (Trouble In Darkshore? avant la 729).
+local function QuestPrerequisites(questId, inChain)
+    local function usable(id)
+        return QuestField(id, "breadcrumbForQuestId") ~= questId and QuestFitsPlayer(id)
+    end
+    local list = {}
+    for _, id in ipairs(QuestIds(QuestField(questId, "preQuestGroup"))) do
+        if usable(id) then
+            list[#list + 1] = id
+        end
+    end
+    local single = QuestIds(QuestField(questId, "preQuestSingle"))
+    local picked, choices = nil, {}
+    for _, id in ipairs(single) do
+        if inChain[id] then
+            picked = id
+            break
+        end
+        if usable(id) then
+            choices[#choices + 1] = id
+        end
+    end
+    if not picked and #choices == 1 then
+        picked = choices[1]
+    end
+    if picked then
+        list[#list + 1] = picked
+    end
+    return list
+end
+
+-- Les étapes de la suite de quêtes : celles de GearQuest, plus les quêtes
+-- qu'elles demandent et que GearQuest n'a pas. GearQuest suit la "série" de
+-- Wowhead, qui peut commencer trop tard : pour Relic Hunter Belt, la série
+-- commence à la 731, qui demande la 729 (d'une autre série). Chaque étape
+-- est { id, nom, requires = { ids des quêtes de la liste qu'elle demande } }.
+local MAX_ADDED_QUESTS = 12
+local chainStepsCache = setmetatable({}, { __mode = "k" })
+
+function ChainSteps(entry)
+    local steps = GQCall("Data", "QuestChainSteps", entry, 1)
+    if type(steps) ~= "table" or #steps == 0 then
+        return nil
+    end
+    if chainStepsCache[steps] then
+        return chainStepsCache[steps]
+    end
+    local list, inChain, added = {}, {}, 0
+    for _, step in ipairs(steps) do
+        local questId = type(step) == "table" and tonumber(step[1])
+        if questId then
+            inChain[questId] = true
+        end
+    end
+    local hasDB = QuestDB() ~= nil
+    -- Place d'abord ce que la quête demande, puis renvoie ce qu'elle demande.
+    local function PlaceBefore(questId)
+        local requires = {}
+        if not hasDB then
+            return requires
+        end
+        for _, pre in ipairs(QuestPrerequisites(questId, inChain)) do
+            if not inChain[pre] and added < MAX_ADDED_QUESTS then
+                inChain[pre] = true
+                added = added + 1
+                local preRequires = PlaceBefore(pre)
+                local name = QuestField(pre, "name")
+                list[#list + 1] = { pre, type(name) == "string" and name or nil, requires = preRequires }
+            end
+            requires[#requires + 1] = pre
+        end
+        return requires
+    end
+    local previous
+    for _, step in ipairs(steps) do
+        local questId = type(step) == "table" and tonumber(step[1])
+        if questId then
+            local requires = PlaceBefore(questId)
+            if previous then
+                requires[#requires + 1] = previous
+            end
+            list[#list + 1] = { questId, step[2], requires = requires }
+            previous = questId
+        end
+    end
+    if #list == 0 then
+        return nil
+    end
+    -- QuestDB() ne change plus après le premier essai : on garde le résultat
+    -- même sans QuestieDB (les caches suivants se basent sur cette table).
+    chainStepsCache[steps] = list
+    return list
+end
+
+end
+
 local chainLevelCache = {}
 
 -- Le niveau qu'il faut pour faire toute la suite de quêtes, et la quête qui
@@ -783,7 +930,7 @@ local function ChainRequiredLevel(entry)
     if not db or not entry.itemId then
         return nil
     end
-    local steps = GQCall("Data", "QuestChainSteps", entry, 1)
+    local steps = ChainSteps(entry)
     if type(steps) ~= "table" then
         return nil
     end
@@ -1868,7 +2015,7 @@ local function StaticPath(entry)
     if src ~= "quest_reward" then
         return nil
     end
-    local steps = GQCall("Data", "QuestChainSteps", entry, 1)
+    local steps = ChainSteps(entry)
     if type(steps) ~= "table" or #steps == 0 then
         return nil
     end
@@ -1887,6 +2034,7 @@ local function StaticPath(entry)
                 starter = QuestGiver(startedBy),
                 finisher = QuestGiver(DBGet("Quest", questId, "finishedBy")),
                 objective = ObjectiveInfo(questId),
+                requires = step.requires,
             }
             local startItem = IdList(startedBy[3])[1]
             if type(startItem) == "number" then
@@ -2055,20 +2203,28 @@ local function BuildPath(entry, link)
     local quests = path.quests
     local rewardName = ItemName(entry, link)
 
-    -- État de chaque quête. Une quête plus loin dans la suite, faite ou en
-    -- cours, veut dire que celles d'avant sont faites.
-    local states, furthest = {}, 0
+    -- État de chaque quête. Une quête faite ou en cours veut dire que celles
+    -- qu'elle demande sont faites (l'étape d'avant dans la suite, et les
+    -- prérequis ajoutés depuis QuestieDB).
+    local states, indexById = {}, {}
     for i, quest in ipairs(quests) do
-        local logIndex = QuestLogIndex(quest.id)
-        local done = IsQuestDone(quest.id)
-        states[i] = { done = done, logIndex = logIndex }
-        if done or logIndex then
-            furthest = i
+        states[i] = { done = IsQuestDone(quest.id), logIndex = QuestLogIndex(quest.id) }
+        indexById[quest.id] = i
+    end
+    local function MarkRequiresDone(i)
+        for _, id in ipairs(quests[i].requires or {}) do
+            local j = indexById[id]
+            if j and j ~= i and not states[j].done then
+                states[j].done = true
+                states[j].logIndex = nil
+                MarkRequiresDone(j)
+            end
         end
     end
-    for i = 1, furthest - 1 do
-        states[i].done = true
-        states[i].logIndex = nil
+    for i = #quests, 1, -1 do
+        if states[i].done or states[i].logIndex then
+            MarkRequiresDone(i)
+        end
     end
 
     local current

@@ -1,5 +1,13 @@
 # Gear Autopilot
 
+## 0.5.3
+
+- Quest chain guide: quests needed before the first step are now added in front of it, from QuestieDB.
+  - GearQuest's chain sometimes starts too late. For Relic Hunter Belt it started at "The Absent Minded Prospector" from Prospector Remtravel, who only gives it once the earlier quest of the same name (from Archaeologist Hollee in Auberdine) is done. The guide now starts with Hollee.
+  - Optional lead-in quests are left out (here, "Trouble In Darkshore?"). When any one of several quests will do, none is added rather than guessing.
+  - The quest chain level check counts these quests too.
+- Without QuestieDB, nothing changes.
+
 ## 0.5.2
 
 - Professions: items that need a profession to be worn ("Requires Engineering (100)", like Flying Tiger Goggles) are no longer suggested when that profession is not one of yours, even when they bind when equipped.

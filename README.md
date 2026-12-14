@@ -42,9 +42,9 @@ Minimap icon: left-click opens the window, right-click opens the main objective 
 
 [GearQuest Forever](https://www.curseforge.com/wow/addons/gearquest-forever). Not affiliated with GearQuest.
 
-### Optional
+### Recommended (optional)
 
-Gear Autopilot works without them; they make the quest chain guide more precise.
+Gear Autopilot works without them; they make the quest chain guide more precise and add drop chances.
 
 | Addon | Adds |
 |---|---|
@@ -58,3 +58,5 @@ Made for WoW: Forever.
 ---
 
 **Français** : Gear Autopilot compare le #1 de GearQuest Forever pour chaque emplacement à ce que tu portes, calcule le vrai gain en points et t'indique l'amélioration qui rapporte le plus. L'interface est en français quand GearQuest (ou le jeu) est en français.
+
+Seul GearQuest Forever est obligatoire. Add-ons recommandés (optionnels) : Questie (avec QuestieDB) et TomTom pour le guide des suites de quêtes (qui voir, où aller, flèche et carte), Forever Dungeon Journal pour les niveaux des donjons, AtlasLoot Classic Forever pour les chances de drop des boss.

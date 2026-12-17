@@ -108,6 +108,8 @@ local GQ_FUNCTIONS = {
     { "Equip", "IsItemDataCached" },
     { "Equip", "GetItemArmorSubclass" },
     { "Log", "FilteredWeaponEntries" },
+    { "Log", "UnfilteredWeaponList" },
+    { "Log", "WeaponShownInHunt" },
     { "Log", "HeldOffHandEntries" },
     { "Log", "GetActiveSlotListEntries" },
     { "Log", "IsHuntRemoved" },
@@ -224,8 +226,78 @@ local function FormatNumber(value)
     return text
 end
 
+-- Objets à suffixe aléatoire ("of the Owl") : pour le lien fabriqué à partir
+-- de GearQuest, le jeu ne donne pas toujours les stats du suffixe
+-- (Buccaneer's Orb : 0 pt, donc jamais proposé). On les prend alors dans le
+-- texte du suffixe de GearQuest ("+4-5 Intellect, +4-5 Spirit"), au bas de
+-- la fourchette : le gain qu'on est sûr d'avoir avec ce suffixe.
+local Suffix = {
+    -- Noms anglais des données GearQuest -> clé du jeu (comme GetItemStats).
+    STAT = {
+        ["Strength"] = "ITEM_MOD_STRENGTH_SHORT",
+        ["Agility"] = "ITEM_MOD_AGILITY_SHORT",
+        ["Stamina"] = "ITEM_MOD_STAMINA_SHORT",
+        ["Intellect"] = "ITEM_MOD_INTELLECT_SHORT",
+        ["Spirit"] = "ITEM_MOD_SPIRIT_SHORT",
+        ["Healing"] = "ITEM_MOD_SPELL_HEALING_DONE_SHORT",
+        ["Spell Damage"] = "ITEM_MOD_SPELL_DAMAGE_DONE_SHORT",
+        ["Spell Damage and Healing"] = "ITEM_MOD_SPELL_POWER_SHORT",
+        ["Arcane Spell Power"] = "ITEM_MOD_ARCANE_SPELL_POWER_SHORT",
+        ["Fire Spell Power"] = "ITEM_MOD_FIRE_SPELL_POWER_SHORT",
+        ["Frost Spell Power"] = "ITEM_MOD_FROST_SPELL_POWER_SHORT",
+        ["Nature Spell Power"] = "ITEM_MOD_NATURE_SPELL_POWER_SHORT",
+        ["Shadow Spell Power"] = "ITEM_MOD_SHADOW_SPELL_POWER_SHORT",
+        ["Holy Damage"] = "ITEM_MOD_HOLY_SPELL_POWER_SHORT",
+        ["Attack Power"] = "ITEM_MOD_ATTACK_POWER_SHORT",
+        ["rap"] = "ITEM_MOD_RANGED_ATTACK_POWER_SHORT",
+        ["Mana per 5"] = "ITEM_MOD_MANA_REGENERATION_SHORT",
+        ["Defense"] = "ITEM_MOD_DEFENSE_SKILL_RATING_SHORT",
+        ["Nature Resistance"] = "RESISTANCE3_NAME",
+        ["Shadow Resistance"] = "RESISTANCE5_NAME",
+    },
+    -- Lien fabriqué -> texte du suffixe dans GearQuest.
+    byLink = {},
+}
+
+-- Les stats du jeu pour ce lien, complétées par le suffixe si le jeu ne l'a
+-- pas compté (mêmes stats que l'objet sans suffixe).
+function Suffix.Fill(link, stats)
+    local range = type(link) == "string" and Suffix.byLink[link]
+    local itemId = range and tonumber(link:match("item:(%d+)"))
+    if not itemId then
+        return stats
+    end
+    stats = type(stats) == "table" and stats or {}
+    local ok, base = pcall(getItemStats, "item:" .. itemId)
+    base = ok and type(base) == "table" and base or {}
+    for key, value in pairs(stats) do
+        if base[key] ~= value then
+            return stats -- le jeu a compté le suffixe
+        end
+    end
+    local filled = {}
+    for key, value in pairs(stats) do
+        filled[key] = value
+    end
+    for part in range:gmatch("[^,]+") do
+        local low, name = part:match("^%s*%+(%d+)%-?%d*%s+(.-)%s*$")
+        local key = name and Suffix.STAT[name]
+        if key then
+            filled[key] = (filled[key] or 0) + tonumber(low)
+        end
+    end
+    return filled
+end
+
 local function TargetLink(entry)
-    return GQCall("Data", "MakeSuffixTargetLink", entry) or ("item:" .. entry.itemId)
+    local link = GQCall("Data", "MakeSuffixTargetLink", entry)
+    if not link then
+        return "item:" .. entry.itemId
+    end
+    if type(entry.suffixRange) == "string" and entry.suffixRange ~= "" then
+        Suffix.byLink[link] = entry.suffixRange
+    end
+    return link
 end
 
 local function IsCached(itemId)
@@ -432,6 +504,9 @@ local function CatalogEntries(link)
     end
     if getItemStats then
         local ok, stats = pcall(getItemStats, link)
+        if ok then
+            stats = Suffix.Fill(link, stats)
+        end
         if ok and type(stats) == "table" then
             for apiKey, value in pairs(stats) do
                 if type(apiKey) == "string" and type(value) == "number" and value ~= 0 then
@@ -1205,6 +1280,169 @@ local function Evaluate()
         classSlots[slotName] = true
     end
 
+    -- Trace du calcul des mains, pour "/autopilot mains" (diagnostic).
+    local handTrace = {}
+    ns.handTrace = handTrace
+    local function T(...)
+        local parts = {}
+        for i = 1, select("#", ...) do
+            local v = select(i, ...)
+            if type(v) == "number" and v ~= math.floor(v) then
+                v = string.format("%.1f", v)
+            end
+            parts[#parts + 1] = tostring(v)
+        end
+        handTrace[#handTrace + 1] = table.concat(parts, " ")
+    end
+    local function N(itemIdOrLink)
+        return tostring(itemIdOrLink and GetItemInfo(itemIdOrLink) or itemIdOrLink)
+    end
+    -- Les stats lues pour un lien (stat = valeur (points)), et les lignes
+    -- "Équipé :" de son info-bulle.
+    local function TS(link, slotName)
+        if type(link) ~= "string" then
+            return
+        end
+        local itemId = tonumber(link:match("item:(%d+)"))
+        local ok, parts = pcall(ItemParts, link, slotName, itemId)
+        local list = {}
+        if ok and type(parts) == "table" then
+            for key, part in pairs(parts) do
+                list[#list + 1] = key:gsub("^ITEM_MOD_", ""):gsub("_SHORT$", "") .. "=" .. tostring(part.value)
+                    .. "(" .. string.format("%.1f", part.points) .. ")"
+            end
+        end
+        T("      stats :", #list > 0 and table.concat(list, " ") or "aucune",
+            Suffix.byLink[link] and ("- suffixe : " .. Suffix.byLink[link]) or "")
+        local tip = _G.GearAutopilotScanTooltip
+        if tip and pcall(tip.SetHyperlink, tip, link) then
+            for i = 2, tip:NumLines() do
+                local line = _G["GearAutopilotScanTooltipTextLeft" .. i]
+                local text = line and line:GetText()
+                if type(text) == "string" and (text:find("^Équipé") or text:find("^Equip")) then
+                    T("      info-bulle :", text)
+                end
+            end
+            tip:Hide()
+        end
+    end
+    T("Classe", classFile, "- deux armes :", dualWield, "- emplacements :", table.concat(slots, ","))
+    T("Porté : main droite", N(GetInventoryItemLink("player", 16)), "/ main gauche", N(GetInventoryItemLink("player", 17)))
+    TS(GetInventoryItemLink("player", 16), "MainHand")
+    TS(GetInventoryItemLink("player", 17), "SecondaryHand")
+
+    -- Arme à deux mains, pour qui ne porte pas deux armes. GearQuest classe
+    -- une arme à une main avec la meilleure main gauche à côté (lanceurs de
+    -- sorts). Si tu portes son #1 sans cette main gauche, ses deux-mains,
+    -- classées plus bas, sont cachées de sa liste "Active" ("cacher les rangs
+    -- inférieurs") : on les cherche dans sa liste complète et on les compare
+    -- à ce que tu portes dans les deux mains. Fonction locale ici : Lua
+    -- limite le fichier à 200 variables locales.
+    local function AddTwoHandAlternative()
+        local list = GQCall("Log", "UnfilteredWeaponList")
+        if type(list) ~= "table" then
+            T("Deux-mains : liste complète de GearQuest introuvable", type(list))
+            return false
+        end
+        local mainLink = GetInventoryItemLink("player", 16)
+        local offLink = GetInventoryItemLink("player", 17)
+        if IsTwoHand(mainLink) then
+            -- Tu portes déjà une deux-mains : la liste "Active" s'en occupe.
+            T("Deux-mains : tu en portes déjà une")
+            return false
+        end
+        local canFilter = HasGQ("Log", "WeaponShownInHunt")
+        local baseScore = Score(mainLink, "MainHand") + Score(offLink, "SecondaryHand")
+        local notes, best = {}, nil
+        local looked, waiting = 0, false
+        T("Deux-mains : liste complète de GearQuest,", #list, "armes. Tes deux mains valent", baseScore, "pts.")
+        local function note(rank, entry, reason, a, b)
+            notes[#notes + 1] = { rank = rank, entry = entry, reason = reason, a = a, b = b }
+            T("  #" .. rank, N(entry.itemId), ":", reason, a, b)
+        end
+        local twoHandsSeen = 0
+        for rank, entry in ipairs(list) do
+            if looked >= MULTI_PLACE_DEPTH then
+                break
+            end
+            local twoHand = entry.itemId and IsTwoHand(entry.itemId)
+            if twoHand then
+                twoHandsSeen = twoHandsSeen + 1
+            end
+            if not entry.itemId then
+                -- rien
+            elseif IsWorn(entry, { 16, 17 }) then
+                note(rank, entry, "worn")
+            elseif twoHand and canFilter and GQCall("Log", "WeaponShownInHunt", entry) ~= true then
+                T("  #" .. rank, N(entry.itemId), ": cachée par tes filtres GearQuest (ou déjà obtenue)")
+            elseif twoHand then
+                -- Les armes à une main passent par la liste "Active" (plus
+                -- haut) ; celles que tes filtres GearQuest cachent sont laissées.
+                do
+                    local chainLevel, chainQuest = ChainTooHigh(entry)
+                    local craftProf = not chainLevel and Prof.ForeignBoPCraft(entry, Prof.current)
+                    local wearProf = not chainLevel and not craftProf
+                        and Prof.ForeignWearSkill(entry, Prof.current, Prof.learned)
+                    if IsRemoved(entry) then
+                        note(rank, entry, "removed")
+                    elseif chainLevel then
+                        note(rank, entry, "chain", chainLevel, chainQuest)
+                    elseif craftProf then
+                        note(rank, entry, "craftBoP", craftProf)
+                    elseif wearProf then
+                        note(rank, entry, "wearSkill", wearProf)
+                    else
+                        looked = looked + 1
+                        local targetLink = TargetLink(entry)
+                        local score = Score(targetLink, "MainHand")
+                        if score <= 0 and not IsCached(entry.itemId) then
+                            waiting = true
+                            note(rank, entry, "loading")
+                        else
+                            local cand = { rank = rank, entry = entry, targetLink = targetLink, score = score }
+                            cand.gain = score - baseScore
+                            if not best or cand.gain > best.gain then
+                                best = cand
+                            end
+                            notes[#notes + 1] = { rank = rank, entry = entry, cand = cand }
+                            T("  #" .. rank, N(entry.itemId), ":", score, "pts, gain", cand.gain)
+                            TS(targetLink, "MainHand")
+                        end
+                    end
+                end
+            end
+        end
+        T("Deux-mains vues :", twoHandsSeen, "- meilleure :", best and N(best.entry.itemId), best and best.gain)
+        if not best or best.gain <= 0.05 then
+            return waiting
+        end
+        -- Pourquoi pas les armes mieux classées : une ligne par arme.
+        local skipped = {}
+        for _, n in ipairs(notes) do
+            if n.rank < best.rank then
+                if n.cand then
+                    if n.cand.gain <= 0.05 then
+                        skipped[#skipped + 1] = { rank = n.rank, entry = n.entry, reason = "noGain", a = n.cand.score, b = baseScore }
+                    else
+                        skipped[#skipped + 1] = { rank = n.rank, entry = n.entry, reason = "outscored", a = n.cand.gain }
+                    end
+                else
+                    skipped[#skipped + 1] = n
+                end
+            end
+        end
+        results[#results + 1] = {
+            slotName = "MainHand",
+            entry = best.entry,
+            rank = best.rank,
+            skipped = skipped,
+            targetLink = best.targetLink,
+            baseLinks = { mainLink, offLink },
+            gain = best.gain,
+        }
+        return waiting
+    end
+
     for _, slotName in ipairs(slots) do
         local invSlots = GQCall("Data", "GetInventorySlots", slotName) or {}
 
@@ -1244,7 +1482,12 @@ local function Evaluate()
             -- l'emplacement est fait.
             local top, topRank
             local skipped = {}
-            for rank, entry in ipairs(SlotEntries(slotName)) do
+            local hand = slotName == "MainHand" or slotName == "SecondaryHand"
+            local entries = SlotEntries(slotName)
+            if hand then
+                T(slotName .. " : liste \"Active\" de GearQuest,", #entries, "objets")
+            end
+            for rank, entry in ipairs(entries) do
                 if entry.itemId then
                     local chainLevel, chainQuest = ChainTooHigh(entry)
                     local craftProf = not chainLevel and Prof.ForeignBoPCraft(entry, Prof.current)
@@ -1261,8 +1504,14 @@ local function Evaluate()
                     else
                         if not IsWorn(entry, invSlots) then
                             top, topRank = entry, rank
+                        elseif hand then
+                            T("  #" .. rank, N(entry.itemId), ": worn")
                         end
                         break
+                    end
+                    if hand then
+                        local s = skipped[#skipped]
+                        T("  #" .. rank, N(entry.itemId), ":", s.reason, s.a, s.b)
                     end
                 end
             end
@@ -1270,6 +1519,11 @@ local function Evaluate()
             if top then
                 local targetLink = TargetLink(top)
                 local targetScore = Score(targetLink, slotName)
+                if hand then
+                    T("  #" .. topRank, N(top.itemId), ": retenu,", targetScore, "pts, lien", tostring(targetLink):gsub("|", "||"),
+                        "- en cache :", IsCached(top.itemId))
+                    TS(targetLink, slotName)
+                end
                 if targetScore <= 0 and not IsCached(top.itemId) then
                     pending = true
                 else
@@ -1290,6 +1544,9 @@ local function Evaluate()
                     end
 
                     local gain = targetScore - baseScore
+                    if hand then
+                        T("  porté :", baseScore, "pts - gain :", gain, skip and "(écarté : tu portes une deux-mains)" or "")
+                    end
                     if not skip and gain > 0.05 then
                         results[#results + 1] = {
                             slotName = slotName,
@@ -1301,6 +1558,12 @@ local function Evaluate()
                             gain = gain,
                         }
                     end
+                end
+            end
+
+            if slotName == "MainHand" and not (top and IsTwoHand(top.itemId)) then
+                if AddTwoHandAlternative() then
+                    pending = true
                 end
             end
         end
@@ -3874,6 +4137,18 @@ SlashCmdList.GEARAUTOPILOT = function(msg)
         ResetPosition()
     elseif msg == "status" or msg == "statut" then
         ShowStatus()
+    elseif msg == "mains" or msg == "hands" then
+        -- Diagnostic : le détail du calcul de la main gauche et des deux-mains.
+        ns.handTrace = nil
+        Refresh()
+        if not ns.handTrace then
+            Print("Pas de calcul (GearQuest pas prêt ?).")
+            return
+        end
+        Print("Calcul des mains :")
+        for _, line in ipairs(ns.handTrace) do
+            DEFAULT_CHAT_FRAME:AddMessage("  " .. line)
+        end
     else
         ShowHelp()
     end

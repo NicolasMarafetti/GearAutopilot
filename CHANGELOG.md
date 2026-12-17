@@ -1,5 +1,13 @@
 # Gear Autopilot
 
+## 0.5.4
+
+- Two-handers for players who wear one weapon (priests, mages, warlocks, druids, shamans...): when you already wear GearQuest's #1 one-hander, the best two-hander is now suggested if it is worth more than your main hand and off hand together.
+  - GearQuest ranks a caster's one-hander together with the best off-hand. With "hide lower ranks", its two-handers then drop out of the Weapons list even when you don't have that off-hand yet. Gear Autopilot now looks for them in GearQuest's full weapon list.
+  - Two-handers your GearQuest filters hide are left out, like before.
+- Random-suffix items ("of the Owl"): when the game gives no stats for the suffix of the link built from GearQuest, they are now taken from GearQuest's suffix text ("+4-5 Intellect, +4-5 Spirit"), at the low end of the range. Before, such an item was worth 0 points and never suggested (Buccaneer's Orb for a priest).
+- `/autopilot mains` (or `hands`): shows how the off hand and two-handers were worked out, item by item, to report a problem.
+
 ## 0.5.3
 
 - Quest chain guide: quests needed before the first step are now added in front of it, from QuestieDB.

@@ -17,4 +17,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # Bloque la publication si un fichier dépasse 200 locales actives :
+      # le jeu refuserait de le charger (arrivé en 0.5.0 et 0.5.7).
+      - name: Limite de 200 variables locales
+        run: node tools/count-locals.js GearAutopilot.lua Locales.lua
       - uses: BigWigsMods/packager@v2

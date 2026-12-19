@@ -14,6 +14,9 @@ Le panneau est construit dans `GearAutopilot.lua`, bloc « Panneau d'options » 
 
 ## Autres contraintes
 
-- Lua limite le fichier principal à 200 variables locales au premier niveau : mettre les nouvelles fonctions dans `ns` ou dans un bloc `do ... end` (la 0.5.0 ne se chargeait plus pour ça).
+- Lua refuse de charger un fichier qui a plus de 200 variables locales **actives en même temps** dans sa fonction principale (la 0.5.0 et la 0.5.7 ne se chargeaient plus pour ça). Le compte à un endroit donné = les locales du premier niveau déjà déclarées **plus** celles des blocs `do ... end` ouverts à cet endroit. Un bloc `do ... end` ne suffit donc pas si le premier niveau est déjà presque plein : ses locales s'ajoutent tant qu'il est ouvert.
+  - Avant chaque version : `node tools/count-locals.js GearAutopilot.lua Locales.lua`. Il donne le pic et la marge, et renvoie une erreur au-delà de 200. La publication GitHub (`release.yml`) le lance aussi et s'arrête en cas de dépassement.
+  - Pour une nouvelle section : la mettre dans un bloc `do ... end`, et ne passer par `ns` que ce qui sert ailleurs. Pour libérer de la place, faire de même avec une section existante.
+  - Le jeu écrit l'erreur dans `Logs/FrameXML.log` (dossier `_forever_`), réécrit à chaque lancement : c'est là qu'il faut regarder quand l'add-on ne se charge pas.
 - Tout texte affiché passe par `L["English text"]`, avec sa traduction française dans `Locales.lua`.
 - Le CHANGELOG est écrit en anglais, pour les joueurs ; les messages de commit sont en français.

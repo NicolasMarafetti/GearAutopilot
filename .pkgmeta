@@ -5,6 +5,7 @@ ignore:
   - CLAUDE.md
   - dist
   - .github
+  - tools
 
 manual-changelog:
   filename: CHANGELOG.md

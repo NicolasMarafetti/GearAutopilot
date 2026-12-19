@@ -3926,6 +3926,8 @@ end
 -- bouton maison) et objet LibDataBroker pour les barres d'infos.
 ---------------------------------------------------------------------------
 
+-- Dans un bloc do ... end : Lua limite le fichier à 200 variables locales.
+do
 local minimapButton
 local usingDBIcon = false
 local ldbObject
@@ -4155,6 +4157,13 @@ local function ToggleMinimapButton()
     Print(db.hide and L["Minimap icon hidden (to bring it back: Esc > Options > AddOns > Gear Autopilot)."] or L["Minimap icon shown."])
 end
 
+ns.ResultKey = ResultKey
+ns.Toggle = Toggle
+ns.UpdateLauncherText = UpdateLauncherText
+ns.SetupLauncher = SetupLauncher
+ns.ToggleMinimapButton = ToggleMinimapButton
+end
+
 ---------------------------------------------------------------------------
 -- Rafraîchissement (aussi fenêtre fermée, pour l'icône et les alertes)
 ---------------------------------------------------------------------------
@@ -4174,7 +4183,7 @@ local function CheckNewObjective()
         return
     end
     local best = state.results and state.results[1]
-    local key = ResultKey(best)
+    local key = ns.ResultKey(best)
     if not state.baselined then
         state.baselined = true
         state.bestKey = key
@@ -4203,7 +4212,7 @@ Refresh = function(attempt, chain)
     if not gq then
         state.results, state.pending, state.message = {}, false, err
         Render()
-        UpdateLauncherText()
+        ns.UpdateLauncherText()
         return
     end
     state.message = nil
@@ -4227,7 +4236,7 @@ Refresh = function(attempt, chain)
         end
     end
     Render()
-    UpdateLauncherText()
+    ns.UpdateLauncherText()
     CheckNewObjective()
 
     if pending and attempt < MAX_RETRIES then
@@ -4254,6 +4263,8 @@ end
 -- Gain dans les info-bulles des objets
 ---------------------------------------------------------------------------
 
+-- Dans un bloc do ... end : Lua limite le fichier à 200 variables locales.
+do
 local EQUIP_LOC_SLOT = {
     INVTYPE_HEAD = "Head",
     INVTYPE_NECK = "Neck",
@@ -4433,6 +4444,9 @@ local function HookTooltips()
             end)
         end
     end
+end
+
+ns.HookTooltips = HookTooltips
 end
 
 ---------------------------------------------------------------------------
@@ -4949,7 +4963,7 @@ local function BuildOptionsPanel()
         function() return not DB().minimap.hide end,
         function(on)
             if (not DB().minimap.hide) ~= on then
-                ToggleMinimapButton()
+                ns.ToggleMinimapButton()
             end
         end))
 
@@ -4958,14 +4972,14 @@ local function BuildOptionsPanel()
     local open = PanelButton(panel, L["Open the window"], 190, function()
         CloseGameOptions()
         if not (UI and UI:IsShown()) then
-            Toggle()
+            ns.Toggle()
         end
     end)
     open:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -8)
     local profs = PanelButton(panel, L["Choose my professions"], 190, function()
         CloseGameOptions()
         if not (UI and UI:IsShown()) then
-            Toggle()
+            ns.Toggle()
         end
         if UI then
             Prof.BuildPanel(UI):Show()
@@ -5048,9 +5062,9 @@ SLASH_GEARAUTOPILOT3 = "/objectif"
 SlashCmdList.GEARAUTOPILOT = function(msg)
     msg = strtrim((msg or ""):lower())
     if msg == "" then
-        Toggle()
+        ns.Toggle()
     elseif msg == "minimap" then
-        ToggleMinimapButton()
+        ns.ToggleMinimapButton()
     elseif msg == "alerts" or msg == "alertes" or msg == "notify" then
         local db = DB()
         db.notify = not db.notify
@@ -5069,7 +5083,7 @@ SlashCmdList.GEARAUTOPILOT = function(msg)
         if UI and UI:IsShown() then
             Prof.TogglePanel()
         else
-            Toggle()
+            ns.Toggle()
             if UI then
                 Prof.BuildPanel(UI):Show()
             end
@@ -5145,8 +5159,8 @@ events:SetScript("OnEvent", function(_, event)
         state.infoRefreshes = 0
     end
     if event == "PLAYER_LOGIN" then
-        SetupLauncher()
-        HookTooltips()
+        ns.SetupLauncher()
+        ns.HookTooltips()
         -- GearQuest finit de se préparer après la connexion.
         C_Timer.After(5, function()
             Refresh()

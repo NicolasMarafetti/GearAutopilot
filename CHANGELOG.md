@@ -1,5 +1,9 @@
 # Gear Autopilot
 
+## 0.5.8
+
+- Fixed: Gear Autopilot 0.5.7 did not load at all (no window, no minimap icon, no options panel). Sorry! Everything from 0.5.7 now works, including the feedback window.
+
 ## 0.5.7
 
 - **Feedback**: a bug, a wrong suggestion, an idea? Click the new speech bubble at the top of the window (next to **Options**), or "Give my feedback or report a bug" in Esc > Options > AddOns > Gear Autopilot. A window opens with:

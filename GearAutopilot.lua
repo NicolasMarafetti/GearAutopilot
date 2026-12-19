@@ -71,6 +71,9 @@ local function DB()
     if db.tooltip == nil then
         db.tooltip = true
     end
+    if db.hideHardQuests == nil then
+        db.hideHardQuests = true
+    end
     return db
 end
 
@@ -118,6 +121,9 @@ local GQ_FUNCTIONS = {
     { "Log", "SelectHunt" },
     { "Log", "Show" },
     { "Log", "BuildDetailLines" },
+    { "Log", "QuestRewardTooHard" },
+    { "Log", "EntryRequiresInstance" },
+    { "Log", "QuestRewardRecommendedLevel" },
 }
 
 local function FunctionName(part, method)
@@ -675,19 +681,57 @@ local function SlotLabel(slotName)
     return slotName
 end
 
+-- Les fonctions de nom vont dans la table Suffix : Lua limite le fichier à
+-- 200 variables locales.
+function Suffix.Has(entry)
+    return type(entry) == "table" and type(entry.suffix) == "string" and entry.suffix ~= ""
+end
+
+function Suffix.GQName(entry)
+    return GQCall("Data", "ShownEntryName", entry) or GQCall("Data", "GetEntryDisplayName", entry)
+end
+
+-- Nom complet, comme dans GearQuest. Pour un objet à suffixe, le jeu ne donne
+-- que le nom de base ("Ivycloth Cloak") : le suffixe ("of Shadow Wrath") vient
+-- de GearQuest.
 local function ItemName(entry, link)
+    if Suffix.Has(entry) then
+        local name = Suffix.GQName(entry)
+        if name then
+            return name
+        end
+    end
     local name = GetItemInfo(link)
     if name then
         return name
     end
-    name = GQCall("Data", "ShownEntryName", entry) or GQCall("Data", "GetEntryDisplayName", entry)
-    return name or GetItemInfo(entry.itemId) or L["Item %d"]:format(entry.itemId)
+    return Suffix.GQName(entry) or GetItemInfo(entry.itemId) or L["Item %d"]:format(entry.itemId)
+end
+
+-- Le lien du jeu, avec le nom complet entre crochets pour un objet à suffixe.
+function Suffix.EntryLink(entry, link)
+    local _, gameLink = GetItemInfo(link)
+    if gameLink and Suffix.Has(entry) then
+        local name = ItemName(entry, link)
+        gameLink = gameLink:gsub("%[.-%]", function()
+            return "[" .. name .. "]"
+        end, 1)
+    end
+    return gameLink
 end
 
 -- Lien cliquable dans le chat (couleur de qualité), ou le nom à défaut.
 local function ItemChatLink(entry, link)
-    local _, chatLink = GetItemInfo(link)
-    return chatLink or ("[" .. ItemName(entry, link) .. "]")
+    return Suffix.EntryLink(entry, link) or ("[" .. ItemName(entry, link) .. "]")
+end
+
+-- Nom d'un objet porté : celui entre crochets dans son lien, suffixe compris.
+function Suffix.WornName(link)
+    local name = type(link) == "string" and link:match("|h%[(.-)%]|h")
+    if name and name ~= "" then
+        return name
+    end
+    return GetItemInfo(link)
 end
 
 ---------------------------------------------------------------------------
@@ -1046,6 +1090,26 @@ local function ChainTooHigh(entry)
     return nil
 end
 
+-- Option "Cacher les quêtes hors donjon trop dures" (activée par défaut) :
+-- une récompense de quête est cachée jusqu'au niveau de l'objet moins 4,
+-- comme le fait "Manageable Quests" de GearQuest, sauf si la quête se fait
+-- dans un donjon (en groupe). Renvoie le niveau où l'objet apparaîtra, ou
+-- nil. Dans ns : Lua limite le fichier à 200 variables locales.
+function ns.HardOutdoorQuest(entry)
+    if not entry or not entry.itemId or not DB().hideHardQuests then
+        return nil
+    end
+    if GQCall("Log", "QuestRewardTooHard", entry) ~= true then
+        return nil
+    end
+    -- Quête de donjon, ou GearQuest ne sait pas le dire : on garde.
+    if GQCall("Log", "EntryRequiresInstance", entry) ~= false then
+        return nil
+    end
+    local level = GQCall("Log", "QuestRewardRecommendedLevel", entry)
+    return type(level) == "number" and level or true
+end
+
 -- Le joueur porte-t-il deux armes ? GearQuest dit si la classe/spé le peut,
 -- et on vérifie qu'il a bien appris Ambidextrie (sort 674, niveau 10 pour un
 -- voleur, 20 pour un chasseur ou un guerrier).
@@ -1126,6 +1190,8 @@ local function EvaluateMultiPlace(list, places, fits, results)
                 note(rank, entry, "craftBoP", craftProf)
             elseif wearProf then
                 note(rank, entry, "wearSkill", wearProf)
+            elseif ns.HardOutdoorQuest(entry) then
+                note(rank, entry, "hardQuest", ns.HardOutdoorQuest(entry))
             elseif IsWorn(entry, allInv) then
                 note(rank, entry, "worn")
             else
@@ -1139,14 +1205,15 @@ local function EvaluateMultiPlace(list, places, fits, results)
                     if allowed.two then
                         -- 2) Première arme à deux mains : on la garde de côté.
                         if not twoHand and places[2] then
-                            local gain = Score(targetLink, "MainHand") - places[1].score - places[2].score
+                            local rawGain = Score(targetLink, "MainHand") - places[1].score - places[2].score
                             twoHand = {
                                 slotName = "MainHand",
                                 entry = entry,
                                 rank = rank,
                                 targetLink = targetLink,
                                 baseLinks = { places[1].link, places[2].link },
-                                gain = gain,
+                                gain = ns.ExpectedGain(rawGain, entry),
+                                rawGain = rawGain,
                             }
                         else
                             note(rank, entry, "twoHandAbove")
@@ -1165,8 +1232,9 @@ local function EvaluateMultiPlace(list, places, fits, results)
     -- dans l'ordre de GearQuest : son classement peut se tromper (Cleansed
     -- Vilebranch Icon : une ligne de stats manque dans son catalogue). À gain
     -- égal, le mieux classé dans GearQuest passe devant.
+    -- Un objet de boss rare compte pour un dixième (ns.RareBossOdds).
     local function GainAt(cand, place)
-        return Score(cand.targetLink, place.scoreSlot) - place.score
+        return ns.ExpectedGain(Score(cand.targetLink, place.scoreSlot) - place.score, cand.entry)
     end
     while true do
         local bestCand, bestPlace, bestGain
@@ -1194,6 +1262,7 @@ local function EvaluateMultiPlace(list, places, fits, results)
             targetLink = bestCand.targetLink,
             baseLinks = { bestPlace.link },
             gain = bestGain,
+            rawGain = Score(bestCand.targetLink, bestPlace.scoreSlot) - bestPlace.score,
         }
         note(bestCand.rank, bestCand.entry, "otherPlace", bestGain)
     end
@@ -1211,7 +1280,7 @@ local function EvaluateMultiPlace(list, places, fits, results)
             end
             if not best then
                 note(cand.rank, cand.entry, "noPlace")
-            elseif bestGain <= 0.05 then
+            elseif Score(cand.targetLink, best.scoreSlot) - best.score <= 0.05 then
                 note(cand.rank, cand.entry, "noGain", Score(cand.targetLink, best.scoreSlot), best.score)
             else
                 note(cand.rank, cand.entry, "outscored", bestGain)
@@ -1236,7 +1305,7 @@ local function EvaluateMultiPlace(list, places, fits, results)
             if twoHand.gain > 0.05 then
                 note(twoHand.rank, twoHand.entry, "twoHandLess", twoHand.gain, singleTotal)
             else
-                note(twoHand.rank, twoHand.entry, "noGain", twoHand.gain + places[1].score + places[2].score,
+                note(twoHand.rank, twoHand.entry, "noGain", twoHand.rawGain + places[1].score + places[2].score,
                     places[1].score + places[2].score)
             end
         end
@@ -1391,6 +1460,8 @@ local function Evaluate()
                         note(rank, entry, "craftBoP", craftProf)
                     elseif wearProf then
                         note(rank, entry, "wearSkill", wearProf)
+                    elseif ns.HardOutdoorQuest(entry) then
+                        note(rank, entry, "hardQuest", ns.HardOutdoorQuest(entry))
                     else
                         looked = looked + 1
                         local targetLink = TargetLink(entry)
@@ -1400,7 +1471,8 @@ local function Evaluate()
                             note(rank, entry, "loading")
                         else
                             local cand = { rank = rank, entry = entry, targetLink = targetLink, score = score }
-                            cand.gain = score - baseScore
+                            cand.rawGain = score - baseScore
+                            cand.gain = ns.ExpectedGain(cand.rawGain, entry)
                             if not best or cand.gain > best.gain then
                                 best = cand
                             end
@@ -1421,7 +1493,7 @@ local function Evaluate()
         for _, n in ipairs(notes) do
             if n.rank < best.rank then
                 if n.cand then
-                    if n.cand.gain <= 0.05 then
+                    if n.cand.rawGain <= 0.05 then
                         skipped[#skipped + 1] = { rank = n.rank, entry = n.entry, reason = "noGain", a = n.cand.score, b = baseScore }
                     else
                         skipped[#skipped + 1] = { rank = n.rank, entry = n.entry, reason = "outscored", a = n.cand.gain }
@@ -1439,6 +1511,7 @@ local function Evaluate()
             targetLink = best.targetLink,
             baseLinks = { mainLink, offLink },
             gain = best.gain,
+            rawGain = best.rawGain,
         }
         return waiting
     end
@@ -1479,8 +1552,11 @@ local function Evaluate()
             -- Une seule place : le premier objet de la liste "Active" de
             -- GearQuest, sans ceux que tu as retirés ni ceux dont la suite de
             -- quêtes demande un niveau plus haut. Si tu le portes déjà,
-            -- l'emplacement est fait.
-            local top, topRank
+            -- l'emplacement est fait. S'il vient d'un boss rare (son gain
+            -- compte pour un dixième), on regarde aussi les suivants, jusqu'au
+            -- premier qui ne vient pas d'un boss rare, et on garde celui qui
+            -- rapporte le plus.
+            local picks = {}
             local skipped = {}
             local hand = slotName == "MainHand" or slotName == "SecondaryHand"
             local entries = SlotEntries(slotName)
@@ -1501,36 +1577,47 @@ local function Evaluate()
                         skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "craftBoP", a = craftProf }
                     elseif wearProf then
                         skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "wearSkill", a = wearProf }
+                    elseif ns.HardOutdoorQuest(entry) then
+                        skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "hardQuest", a = ns.HardOutdoorQuest(entry) }
                     else
-                        if not IsWorn(entry, invSlots) then
-                            top, topRank = entry, rank
-                        elseif hand then
-                            T("  #" .. rank, N(entry.itemId), ": worn")
+                        if IsWorn(entry, invSlots) then
+                            if hand then
+                                T("  #" .. rank, N(entry.itemId), ": worn")
+                            end
+                            break
                         end
-                        break
+                        picks[#picks + 1] = { entry = entry, rank = rank }
+                        if ns.RareBossOdds(entry) >= 1 or #picks >= MULTI_PLACE_DEPTH then
+                            break
+                        end
+                        if hand then
+                            T("  #" .. rank, N(entry.itemId), ": boss rare, on regarde aussi le suivant")
+                        end
                     end
-                    if hand then
+                    if hand and skipped[#skipped] and skipped[#skipped].rank == rank then
                         local s = skipped[#skipped]
                         T("  #" .. rank, N(entry.itemId), ":", s.reason, s.a, s.b)
                     end
                 end
             end
 
-            if top then
-                local targetLink = TargetLink(top)
+            -- Gain de chaque objet retenu ; le meilleur devient l'objectif.
+            local best, skip, waiting
+            local mainHandLink = GetInventoryItemLink("player", 16)
+            for _, pick in ipairs(picks) do
+                local entry = pick.entry
+                local targetLink = TargetLink(entry)
                 local targetScore = Score(targetLink, slotName)
                 if hand then
-                    T("  #" .. topRank, N(top.itemId), ": retenu,", targetScore, "pts, lien", tostring(targetLink):gsub("|", "||"),
-                        "- en cache :", IsCached(top.itemId))
+                    T("  #" .. pick.rank, N(entry.itemId), ": retenu,", targetScore, "pts, lien", tostring(targetLink):gsub("|", "||"),
+                        "- en cache :", IsCached(entry.itemId))
                     TS(targetLink, slotName)
                 end
-                if targetScore <= 0 and not IsCached(top.itemId) then
-                    pending = true
+                if targetScore <= 0 and not IsCached(entry.itemId) then
+                    pending, waiting = true, true
                 else
-                    local baseScore, baseLinks, skip = 0, {}, false
-                    local mainHandLink = GetInventoryItemLink("player", 16)
-
-                    if slotName == "MainHand" and IsTwoHand(top.itemId) then
+                    local baseScore, baseLinks = 0, {}
+                    if slotName == "MainHand" and IsTwoHand(entry.itemId) then
                         -- Arme à deux mains : remplace main droite + main gauche.
                         local offLink = GetInventoryItemLink("player", 17)
                         baseScore = Score(mainHandLink, "MainHand") + Score(offLink, "SecondaryHand")
@@ -1542,24 +1629,56 @@ local function Evaluate()
                         baseScore = Score(link, slotName)
                         baseLinks = { link }
                     end
-
-                    local gain = targetScore - baseScore
+                    pick.targetLink, pick.baseLinks = targetLink, baseLinks
+                    pick.baseScore = baseScore
+                    pick.rawGain = targetScore - baseScore
+                    -- Un objet de boss rare compte pour un dixième (ns.RareBossOdds).
+                    pick.gain = ns.ExpectedGain(pick.rawGain, entry)
                     if hand then
-                        T("  porté :", baseScore, "pts - gain :", gain, skip and "(écarté : tu portes une deux-mains)" or "")
+                        T("  porté :", baseScore, "pts - gain :", pick.gain, skip and "(écarté : tu portes une deux-mains)" or "")
                     end
-                    if not skip and gain > 0.05 then
-                        results[#results + 1] = {
-                            slotName = slotName,
-                            entry = top,
-                            rank = topRank,
-                            skipped = skipped,
-                            targetLink = targetLink,
-                            baseLinks = baseLinks,
-                            gain = gain,
-                        }
+                    if not best or pick.gain > best.gain then
+                        best = pick
                     end
                 end
             end
+
+            -- En attente d'un objet pas encore chargé : on ne choisit pas encore.
+            if best and not waiting and not skip and best.gain > 0.05 then
+                -- Les objets mieux classés que l'objectif : ceux écartés par
+                -- GearQuest, et les objets de boss rares qui rapportent moins.
+                local shown = {}
+                for _, n in ipairs(skipped) do
+                    if n.rank < best.rank then
+                        shown[#shown + 1] = n
+                    end
+                end
+                for _, pick in ipairs(picks) do
+                    if pick.rank < best.rank then
+                        if pick.rawGain <= 0.05 then
+                            shown[#shown + 1] = { rank = pick.rank, entry = pick.entry, reason = "noGain",
+                                a = pick.rawGain + pick.baseScore, b = pick.baseScore }
+                        else
+                            shown[#shown + 1] = { rank = pick.rank, entry = pick.entry, reason = "rareBoss",
+                                a = pick.gain, b = best.gain }
+                        end
+                    end
+                end
+                table.sort(shown, function(a, b)
+                    return a.rank < b.rank
+                end)
+                results[#results + 1] = {
+                    slotName = slotName,
+                    entry = best.entry,
+                    rank = best.rank,
+                    skipped = shown,
+                    targetLink = best.targetLink,
+                    baseLinks = best.baseLinks,
+                    gain = best.gain,
+                    rawGain = best.rawGain,
+                }
+            end
+            local top = (best and best.entry) or (picks[1] and picks[1].entry)
 
             if slotName == "MainHand" and not (top and IsTwoHand(top.itemId)) then
                 if AddTwoHandAlternative() then
@@ -1609,10 +1728,19 @@ local function SkippedLines(result)
             end
         elseif n.reason == "wearSkill" then
             text = L["#%d %s: needs %s to be worn, not one of your professions."]:format(n.rank, name, L[n.a])
+        elseif n.reason == "hardQuest" then
+            if type(n.a) == "number" then
+                text = L["#%d %s: quest outside a dungeon, too hard before level %d."]:format(n.rank, name, n.a)
+            else
+                text = L["#%d %s: quest outside a dungeon, too hard for your level."]:format(n.rank, name)
+            end
         elseif n.reason == "otherPlace" then
             text = L["#%d %s: objective of the other place (+%s pts)."]:format(n.rank, name, FormatNumber(n.a))
         elseif n.reason == "outscored" then
             text = L["#%d %s: +%s pts, less than the objectives chosen."]:format(n.rank, name, FormatNumber(n.a))
+        elseif n.reason == "rareBoss" then
+            text = L["#%d %s: rare boss, its gain counts ÷%d: +%s pts, less than this item (+%s pts)."]
+                :format(n.rank, name, math.floor(1 / ns.RareBossOdds(n.entry) + 0.5), FormatNumber(n.a), FormatNumber(n.b))
         elseif n.reason == "noGain" then
             text = L["#%d %s: %s pts, no better than what you wear (%s pts)."]
                 :format(n.rank, name, FormatNumber(n.a), FormatNumber(n.b))
@@ -1624,6 +1752,12 @@ local function SkippedLines(result)
                 :format(n.rank, name, FormatNumber(n.a), FormatNumber(n.b))
         elseif SKIP_TEXT[n.reason] then
             text = L[SKIP_TEXT[n.reason]]:format(n.rank, name)
+        end
+        -- Un gain d'objet de boss rare a été divisé : on le dit.
+        local gainReason = n.reason == "otherPlace" or n.reason == "outscored"
+            or n.reason == "pairLess" or n.reason == "twoHandLess"
+        if text and gainReason and ns.RareBossOdds(n.entry) < 1 then
+            text = text .. " " .. L["(rare boss: gain ÷%d)"]:format(math.floor(1 / ns.RareBossOdds(n.entry) + 0.5))
         end
         if text then
             lines[#lines + 1] = text
@@ -1897,6 +2031,63 @@ end
 local function IsDungeonArea(areaId)
     local zones = QuestieZones()
     return zones and Safe(zones.IsDungeonZone, areaId) == true or false
+end
+
+-- Boss rares de donjon : ils ne sont là qu'environ une fois sur 10. Le gain
+-- d'un objet qu'on ne trouve que sur eux compte donc pour un dixième
+-- (ns.RareBossOdds, ns.ExpectedGain : dans ns, Lua limite le fichier à 200
+-- variables locales).
+do
+-- Chance qu'un boss rare soit dans le donjon (aucun chiffre publié pour
+-- Forever ; en Classic, on le trouve en gros une fois sur 5 à 10).
+local RARE_BOSS_ODDS = 0.1
+-- Rangs de QuestieDB : 2 = rare élite, 4 = rare.
+local RARE_RANKS = { [2] = true, [4] = true }
+-- Les sources où l'objet vient d'une créature.
+local DROP_SOURCES = { boss_drop = true, raid_trash = true, rare_npc = true, world_drop = true }
+local rareCache = {}
+
+-- 0.1 si l'objet ne tombe que sur des créatures rares d'un donjon, sinon 1.
+function ns.RareBossOdds(entry)
+    local itemId = entry and entry.itemId
+    if type(itemId) ~= "number" or (entry.sourceType and not DROP_SOURCES[entry.sourceType]) then
+        return 1
+    end
+    if rareCache[itemId] then
+        return rareCache[itemId]
+    end
+    if not QuestDB() or not QuestieZones() then
+        return 1
+    end
+    local count, inDungeon = 0, false
+    for _, id in ipairs(IdList(DBGet("Item", itemId, "npcDrops"))) do
+        if type(id) == "number" then
+            -- Une seule créature qui n'est pas rare (ou de rang inconnu) suffit :
+            -- on peut l'avoir à chaque fois.
+            if not RARE_RANKS[DBGet("Npc", id, "rank")] then
+                count = 0
+                break
+            end
+            count = count + 1
+            for areaId in pairs(IdList(DBGet("Npc", id, "spawns"))) do
+                if type(areaId) == "number" and IsDungeonArea(areaId) then
+                    inDungeon = true
+                end
+            end
+        end
+    end
+    local odds = (count > 0 and inDungeon) and RARE_BOSS_ODDS or 1
+    rareCache[itemId] = odds
+    return odds
+end
+
+-- Un gain positif, compté selon la chance de trouver le boss.
+function ns.ExpectedGain(gain, entry)
+    if gain > 0 then
+        return gain * ns.RareBossOdds(entry)
+    end
+    return gain
+end
 end
 
 -- Donjon de Forever Dungeon Journal qui contient cette quête : nom et niveaux.
@@ -2875,7 +3066,7 @@ local function CreateRewardButton(parent)
     end)
     button:SetScript("OnClick", function(self)
         if self.result and HandleModifiedItemClick then
-            local _, link = GetItemInfo(self.result.targetLink)
+            local link = Suffix.EntryLink(self.result.entry, self.result.targetLink)
             if link then
                 HandleModifiedItemClick(link)
             end
@@ -3467,14 +3658,18 @@ Render = function()
     for i = 1, #result.baseLinks do
         local link = result.baseLinks[i]
         if link then
-            replaced[#replaced + 1] = GetItemInfo(link) or "?"
+            replaced[#replaced + 1] = Suffix.WornName(link) or "?"
         end
     end
-    if #replaced > 0 then
-        frame.gainBody:SetText(L["Replaces: %s"]:format(table.concat(replaced, " + ")))
-    else
-        frame.gainBody:SetText(L["Empty slot"])
+    local gainText = #replaced > 0 and L["Replaces: %s"]:format(table.concat(replaced, " + ")) or L["Empty slot"]
+    -- Boss rare : le gain affiché est divisé, on donne aussi le gain réel.
+    local odds = ns.RareBossOdds(entry)
+    if odds < 1 and result.rawGain then
+        local times = math.floor(1 / odds + 0.5)
+        gainText = gainText .. "\n" .. L["Rare boss, in the dungeon about 1 time in %d: the gain counts ÷%d (+%s pts once worn)."]
+            :format(times, times, FormatNumber(result.rawGain))
     end
+    frame.gainBody:SetText(gainText)
     local statRows = StatDiffRows(result)
     local statsLoading = statRows == nil
     if statsLoading then
@@ -4090,6 +4285,7 @@ local function ShowStatus()
     end
     local db = DB()
     Print(L["Upgrade alerts: %s · Tooltip gain: %s"]:format(db.notify and L["on"] or L["off"], db.tooltip and L["on"] or L["off"]))
+    Print(L["Too hard quests outside dungeons: %s"]:format(db.hideHardQuests and L["hidden"] or L["shown"]))
 end
 
 local function ShowHelp()
@@ -4099,6 +4295,7 @@ local function ShowHelp()
         L["/autopilot minimap: hide or show the minimap icon"],
         L["/autopilot alerts: chat alert when the main objective changes"],
         L["/autopilot tooltip: points gained in item tooltips"],
+        L["/autopilot quests: hide or show too hard quests outside dungeons"],
         L["/autopilot professions: choose your professions (crafted items that bind when picked up)"],
         L["/autopilot reset: put the window back in the middle"],
         L["/autopilot status: versions and errors, to report a bug"],
@@ -4124,6 +4321,12 @@ SlashCmdList.GEARAUTOPILOT = function(msg)
         local db = DB()
         db.tooltip = not db.tooltip
         Print(db.tooltip and L["Gain in item tooltips on."] or L["Gain in item tooltips off."])
+    elseif msg == "quests" or msg == "quetes" or msg == "quêtes" then
+        local db = DB()
+        db.hideHardQuests = not db.hideHardQuests
+        Print(db.hideHardQuests and L["Too hard quests outside dungeons: hidden."]
+            or L["Too hard quests outside dungeons: shown."])
+        Refresh()
     elseif msg == "professions" or msg == "metiers" or msg == "métiers" then
         if UI and UI:IsShown() then
             Prof.TogglePanel()

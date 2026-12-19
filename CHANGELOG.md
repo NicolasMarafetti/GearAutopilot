@@ -1,5 +1,19 @@
 # Gear Autopilot
 
+## 0.5.5
+
+- Rare dungeon bosses (Deathsworn Captain, Ironspine, Blind Hunter...): an item that only drops from rare creatures inside a dungeon now counts for a tenth of its gain, since the boss is only there about 1 run in 10. Its slot drops in the list of objectives, and another item can win a ring, trinket or weapon place.
+  - When GearQuest's #1 for a slot comes from a rare boss, the next items of its list are compared too, down to the first one that does not, and the one worth the most wins. "Why not GearQuest's #1?" then says: "#1 Phantom Armor: rare boss, its gain counts ÷10: +1.2 pts, less than this item (+4.5 pts)."
+  - The GAIN section says so and gives the full gain once worn: "Rare boss, in the dungeon about 1 time in 10: the gain counts ÷10 (+12.3 pts once worn)."
+  - "Why not GearQuest's #1?" adds "(rare boss: gain ÷10)" to the gains it lists.
+  - Rares from the open world, and items that also drop from a normal creature, are not divided. Needs QuestieDB (installed with Questie) to know the rank of the creatures; without it, nothing changes.
+  - The gain shown in item tooltips stays the full gain.
+- New option, on by default: too hard quests outside dungeons are hidden. A quest reward waits until you are 4 levels under the item's level, like GearQuest's "Manageable Quests", but quests done in a dungeon (in a group) are always suggested. With "Manageable Quests" off in GearQuest, Gravestone Scepter (Blackfathom Villainy, item level 29) is suggested from level 18, while a hard quest in the open world still waits.
+  - "Why not GearQuest's #1?" says so: "#1 ...: quest outside a dungeon, too hard before level 25."
+  - `/autopilot quests` (or `quetes`) turns it on or off. `/autopilot status` shows its state.
+  - GearQuest tells which quests enter a dungeon; when it cannot tell, the item is kept.
+- Random suffix items now show their full name, as in GearQuest: "Ivycloth Cloak of Shadow Wrath" instead of "Ivycloth Cloak". The game only gives the base name, so the suffix comes from GearQuest. Also in the chat link, a shift-click on the objective, and "Replaces:" for a worn suffix item.
+
 ## 0.5.4
 
 - Two-handers for players who wear one weapon (priests, mages, warlocks, druids, shamans...): when you already wear GearQuest's #1 one-hander, the best two-hander is now suggested if it is worth more than your main hand and off hand together.

@@ -18,6 +18,7 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 - Two-handers are compared to main hand + off hand
 - When the objective is not GearQuest's #1, the window explains why
 - Skips items whose quest chain starts above your level (with QuestieDB, installed with Questie)
+- **Too hard quests**: a reward from a quest outside a dungeon waits until you are 4 levels under the item's level; dungeon quests, done in a group, are always suggested (on by default, `/autopilot quests` to turn it off)
 - **Professions**: crafted items that bind when picked up, and items that need a profession to be worn ("Requires Engineering (100)"), are only suggested for your professions (the ones this character knows, or the ones you pick)
 - Drop chances of boss loot (with AtlasLoot Forever)
 - English and French
@@ -32,6 +33,7 @@ Procs and "Use:" effects are not counted in the points. Mana and health per 5 se
 | `/autopilot minimap` | hide or show the minimap icon |
 | `/autopilot alerts` | turn the chat alert on or off |
 | `/autopilot tooltip` | turn the tooltip gain on or off |
+| `/autopilot quests` | hide or show too hard quests outside dungeons (also `/autopilot quetes`) |
 | `/autopilot professions` | choose your professions (also `/autopilot metiers`, or the **Professions** button of the window) |
 | `/autopilot reset` | put the window back in the middle |
 | `/autopilot status` | versions and errors, to report a bug |

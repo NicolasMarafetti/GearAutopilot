@@ -8,9 +8,14 @@
   - "Why not GearQuest's #1?" adds "(rare boss: gain ÷10)" to the gains it lists.
   - Rares from the open world, and items that also drop from a normal creature, are not divided. Needs QuestieDB (installed with Questie) to know the rank of the creatures; without it, nothing changes.
   - The gain shown in item tooltips stays the full gain.
-- New option, on by default: too hard quests outside dungeons are hidden. A quest reward waits until you are 4 levels under the item's level, like GearQuest's "Manageable Quests", but quests done in a dungeon (in a group) are always suggested. With "Manageable Quests" off in GearQuest, Gravestone Scepter (Blackfathom Villainy, item level 29) is suggested from level 18, while a hard quest in the open world still waits.
+- Options panel: Esc > Options > AddOns > Gear Autopilot, or the new **Options** button at the top left of the window. Every setting is there, no command to remember:
+  - "Hide too hard quests outside dungeons" (new, see below)
+  - "Upgrade alerts", "Gain in item tooltips" and "Minimap icon", which only had chat commands before
+  - buttons to open the window, choose your professions, put the window back in the middle, and show versions and errors in the chat to report a bug
+  - Messages that told you to type a command now point to this panel.
+- New option "Hide too hard quests outside dungeons", on by default. A quest reward waits until you are 4 levels under the item's level, like GearQuest's "Manageable Quests", but quests done in a dungeon (in a group) are always suggested. With "Manageable Quests" off in GearQuest, Gravestone Scepter (Blackfathom Villainy, item level 29) is suggested from level 18, while a hard quest in the open world still waits.
   - "Why not GearQuest's #1?" says so: "#1 ...: quest outside a dungeon, too hard before level 25."
-  - `/autopilot quests` (or `quetes`) turns it on or off. `/autopilot status` shows its state.
+  - Checkbox in the options panel (also `/autopilot quests`).
   - GearQuest tells which quests enter a dungeon; when it cannot tell, the item is kept.
 - Random suffix items now show their full name, as in GearQuest: "Ivycloth Cloak of Shadow Wrath" instead of "Ivycloth Cloak". The game only gives the base name, so the suffix comes from GearQuest. Also in the chat link, a shift-click on the objective, and "Replaces:" for a worn suffix item.
 

@@ -121,7 +121,7 @@ translations.frFR = {
     ["Up to date"] = "À jour",
 
     -- Chat
-    ["Minimap icon hidden (/autopilot minimap to bring it back)."] = "Icône de la minimap masquée (/autopilot minimap pour la remettre).",
+    ["Minimap icon hidden (to bring it back: Esc > Options > AddOns > Gear Autopilot)."] = "Icône de la minimap masquée (pour la remettre : Échap > Options > AddOns > Gear Autopilot).",
     ["Minimap icon shown."] = "Icône de la minimap affichée.",
     ["New main objective: %s (+%s pts, %s)."] = "Nouvel objectif principal : %s (+%s pts, %s).",
     ["Upgrade alerts on."] = "Alertes d'amélioration activées.",
@@ -131,8 +131,8 @@ translations.frFR = {
     ["Too hard quests outside dungeons: hidden."] = "Quêtes hors donjon trop dures : cachées.",
     ["Too hard quests outside dungeons: shown."] = "Quêtes hors donjon trop dures : proposées.",
     ["Window position reset."] = "Position de la fenêtre remise à zéro.",
-    ["GearQuest %s may not work with this version of Gear Autopilot (tested with %s). Missing: %s. Type /autopilot status for details."] = "GearQuest %s ne marche peut-être pas avec cette version de Gear Autopilot (testé avec %s). Manque : %s. Tape /autopilot status pour les détails.",
-    ["A GearQuest call failed (%s). Type /autopilot status and send the result to the author."] = "Un appel à GearQuest a échoué (%s). Tape /autopilot status et envoie le résultat à l'auteur.",
+    ["GearQuest %s may not work with this version of Gear Autopilot (tested with %s). Missing: %s. Details in Esc > Options > AddOns > Gear Autopilot."] = "GearQuest %s ne marche peut-être pas avec cette version de Gear Autopilot (testé avec %s). Manque : %s. Détails dans Échap > Options > AddOns > Gear Autopilot.",
+    ["A GearQuest call failed (%s). In Esc > Options > AddOns > Gear Autopilot, click \"Show versions and errors in the chat\" and send the result to the author."] = "Un appel à GearQuest a échoué (%s). Dans Échap > Options > AddOns > Gear Autopilot, clique sur « Afficher versions et erreurs dans le chat » et envoie le résultat à l’auteur.",
 
     -- /autopilot status
     ["Gear Autopilot version: %s"] = "Version de Gear Autopilot : %s",
@@ -161,6 +161,28 @@ translations.frFR = {
     ["/autopilot professions: choose your professions (crafted items that bind when picked up)"] = "/autopilot metiers : choisir tes métiers (objets fabriqués liés quand ramassés)",
     ["/autopilot reset: put the window back in the middle"] = "/autopilot reset : remettre la fenêtre au milieu",
     ["/autopilot status: versions and errors, to report a bug"] = "/autopilot status : versions et erreurs, pour signaler un bug",
+
+    -- Panneau d'options (Échap > Options > AddOns > Gear Autopilot)
+    ["Options"] = "Options",
+    ["All settings of Gear Autopilot. Also in Esc > Options > AddOns."] = "Tous les réglages de Gear Autopilot. Aussi dans Échap > Options > AddOns.",
+    ["Shows your best next upgrade among GearQuest Forever's #1 picks, ranked by real stat gain."] = "Parmi les #1 de GearQuest Forever, indique l'objet qui rapporte le plus de points.",
+    ["Objectives"] = "Objectifs",
+    ["Hide too hard quests outside dungeons"] = "Cacher les quêtes hors donjon trop dures",
+    ["A quest reward waits until you are 4 levels under the item's level. Quests done in a dungeon, in a group, are always suggested."] = "Une récompense de quête attend que tu sois 4 niveaux sous le niveau de l'objet. Les quêtes qui se font dans un donjon, en groupe, sont toujours proposées.",
+    ["Display"] = "Affichage",
+    ["Upgrade alerts"] = "Alertes d'amélioration",
+    ["When your main objective changes: a message in the chat and a glowing minimap icon."] = "Quand ton objectif principal change : un message dans le chat et l'icône de la minimap qui brille.",
+    ["Gain in item tooltips"] = "Gain dans les info-bulles des objets",
+    ["The points you would gain by equipping the item you hover."] = "Les points que tu gagnerais en équipant l'objet survolé.",
+    ["Minimap icon"] = "Icône de la minimap",
+    ["Left-click opens the window, right-click opens the main objective in GearQuest."] = "Clic gauche : ouvre la fenêtre. Clic droit : ouvre l'objectif principal dans GearQuest.",
+    ["Window"] = "Fenêtre",
+    ["Open the window"] = "Ouvrir la fenêtre",
+    ["Choose my professions"] = "Choisir mes métiers",
+    ["Put the window back in the middle"] = "Remettre la fenêtre au milieu",
+    ["Report a bug"] = "Signaler un bug",
+    ["Show versions and errors in the chat"] = "Afficher versions et erreurs dans le chat",
+    ["Copy these lines into your bug report."] = "Copie ces lignes dans ton signalement de bug.",
 }
 
 -- Même choix de langue que GearQuest (Locales/Locale.lua de GearQuest).

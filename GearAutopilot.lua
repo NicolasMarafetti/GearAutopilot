@@ -149,7 +149,7 @@ local function NoteError(name, message)
     errors[name] = tostring(message)
     if warmedUp and not errorHintShown then
         errorHintShown = true
-        Print(L["A GearQuest call failed (%s). Type /autopilot status and send the result to the author."]:format(name))
+        Print(L["A GearQuest call failed (%s). In Esc > Options > AddOns > Gear Autopilot, click \"Show versions and errors in the chat\" and send the result to the author."]:format(name))
     end
 end
 
@@ -219,7 +219,7 @@ local function CheckCompatibility()
     end
     local missing = MissingFunctions()
     if #missing > 0 then
-        Print(L["GearQuest %s may not work with this version of Gear Autopilot (tested with %s). Missing: %s. Type /autopilot status for details."]
+        Print(L["GearQuest %s may not work with this version of Gear Autopilot (tested with %s). Missing: %s. Details in Esc > Options > AddOns > Gear Autopilot."]
             :format(GQVersion(), TESTED_GQ_VERSION, table.concat(missing, ", ")))
     end
 end
@@ -3283,6 +3283,27 @@ local function BuildUI()
         GameTooltip:Hide()
     end)
 
+    -- Options : dans la barre de titre, à gauche (le titre est au milieu).
+    frame.optionsBtn = CreateFrame("Button", "GearAutopilotOptionsButton", frame, "UIPanelButtonTemplate")
+    frame.optionsBtn:SetSize(70, 18)
+    frame.optionsBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 60, -2)
+    frame.optionsBtn:SetFrameLevel(frame:GetFrameLevel() + 10)
+    frame.optionsBtn:SetText(L["Options"])
+    frame.optionsBtn:SetScript("OnClick", function()
+        if ns.OpenOptions then
+            ns.OpenOptions()
+        end
+    end)
+    frame.optionsBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(L["Options"])
+        GameTooltip:AddLine(L["All settings of Gear Autopilot. Also in Esc > Options > AddOns."], 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    frame.optionsBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
     -- Navigation entre les objectifs (1 = le meilleur).
     frame.prev = NavButton(frame, "Prev")
     frame.prev:SetPoint("TOPLEFT", frame, "TOPLEFT", 66, -28)
@@ -3959,7 +3980,7 @@ local function ToggleMinimapButton()
     elseif minimapButton then
         minimapButton:SetShown(not db.hide)
     end
-    Print(db.hide and L["Minimap icon hidden (/autopilot minimap to bring it back)."] or L["Minimap icon shown."])
+    Print(db.hide and L["Minimap icon hidden (to bring it back: Esc > Options > AddOns > Gear Autopilot)."] or L["Minimap icon shown."])
 end
 
 ---------------------------------------------------------------------------
@@ -4302,6 +4323,210 @@ local function ShowHelp()
     }) do
         DEFAULT_CHAT_FRAME:AddMessage("  " .. line)
     end
+end
+
+---------------------------------------------------------------------------
+-- Panneau d'options : Échap > Options > AddOns > Gear Autopilot. Chaque
+-- réglage doit y être : les joueurs ne devinent pas les commandes. Dans un
+-- bloc do ... end et dans ns : Lua limite le fichier à 200 variables locales.
+---------------------------------------------------------------------------
+
+do
+local optionsPanel, optionsCategory
+
+local function CloseGameOptions()
+    if SettingsPanel and SettingsPanel:IsShown() then
+        HideUIPanel(SettingsPanel)
+    elseif InterfaceOptionsFrame and InterfaceOptionsFrame:IsShown() then
+        HideUIPanel(InterfaceOptionsFrame)
+    end
+end
+
+-- Une case à cocher avec son texte et, dessous, une explication.
+local function OptionBox(panel, anchor, y, text, help, get, set)
+    local box = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+    box:SetSize(26, 26)
+    box:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, y)
+    -- Notre propre texte : le nom du texte du modèle change selon les versions.
+    for _, key in ipairs({ "text", "Text" }) do
+        if Region(box[key]) then
+            box[key]:SetText("")
+        end
+    end
+    local label = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    label:SetPoint("LEFT", box, "RIGHT", 4, 0)
+    label:SetText(text)
+    local note = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    note:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -3)
+    note:SetWidth(560)
+    note:SetJustifyH("LEFT")
+    note:SetTextColor(0.8, 0.8, 0.8)
+    note:SetText(help)
+    box.note = note
+    box.get = get
+    box:SetScript("OnClick", function(self)
+        set(self:GetChecked() and true or false)
+    end)
+    return box
+end
+
+local function PanelButton(panel, text, width, onClick)
+    local button = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    button:SetSize(width, 22)
+    button:SetText(text)
+    button:SetScript("OnClick", onClick)
+    return button
+end
+
+local function Heading(panel, anchor, y, text)
+    local heading = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    heading:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, y)
+    heading:SetText(text)
+    return heading
+end
+
+local function BuildOptionsPanel()
+    local panel = CreateFrame("Frame", "GearAutopilotOptionsPanel")
+    panel.name = "Gear Autopilot"
+    panel.boxes = {}
+
+    local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 16, -16)
+    local version = getAddOnMetadata and getAddOnMetadata(ADDON_NAME, "Version")
+    title:SetText(version and ("Gear Autopilot " .. version) or "Gear Autopilot")
+
+    local intro = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    intro:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
+    intro:SetWidth(590)
+    intro:SetJustifyH("LEFT")
+    intro:SetText(L["Shows your best next upgrade among GearQuest Forever's #1 picks, ranked by real stat gain."])
+
+    local function Add(box)
+        panel.boxes[#panel.boxes + 1] = box
+        return box
+    end
+
+    -- Objectifs
+    local heading = Heading(panel, intro, -18, L["Objectives"])
+    local quests = Add(OptionBox(panel, heading, -6,
+        L["Hide too hard quests outside dungeons"],
+        L["A quest reward waits until you are 4 levels under the item's level. Quests done in a dungeon, in a group, are always suggested."],
+        function() return DB().hideHardQuests end,
+        function(on)
+            DB().hideHardQuests = on
+            Refresh()
+        end))
+
+    -- Affichage
+    heading = Heading(panel, quests.note, -18, L["Display"])
+    local alerts = Add(OptionBox(panel, heading, -6,
+        L["Upgrade alerts"],
+        L["When your main objective changes: a message in the chat and a glowing minimap icon."],
+        function() return DB().notify end,
+        function(on)
+            DB().notify = on
+        end))
+    local tooltip = Add(OptionBox(panel, alerts.note, -10,
+        L["Gain in item tooltips"],
+        L["The points you would gain by equipping the item you hover."],
+        function() return DB().tooltip end,
+        function(on)
+            DB().tooltip = on
+        end))
+    local minimap = Add(OptionBox(panel, tooltip.note, -10,
+        L["Minimap icon"],
+        L["Left-click opens the window, right-click opens the main objective in GearQuest."],
+        function() return not DB().minimap.hide end,
+        function(on)
+            if (not DB().minimap.hide) ~= on then
+                ToggleMinimapButton()
+            end
+        end))
+
+    -- Fenêtre
+    heading = Heading(panel, minimap.note, -18, L["Window"])
+    local open = PanelButton(panel, L["Open the window"], 190, function()
+        CloseGameOptions()
+        if not (UI and UI:IsShown()) then
+            Toggle()
+        end
+    end)
+    open:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -8)
+    local profs = PanelButton(panel, L["Choose my professions"], 190, function()
+        CloseGameOptions()
+        if not (UI and UI:IsShown()) then
+            Toggle()
+        end
+        if UI then
+            Prof.BuildPanel(UI):Show()
+            Prof.RefreshPanel()
+        end
+    end)
+    profs:SetPoint("LEFT", open, "RIGHT", 8, 0)
+    local reset = PanelButton(panel, L["Put the window back in the middle"], 220, ResetPosition)
+    reset:SetPoint("LEFT", profs, "RIGHT", 8, 0)
+
+    -- Signaler un bug
+    heading = Heading(panel, open, -18, L["Report a bug"])
+    local status = PanelButton(panel, L["Show versions and errors in the chat"], 290, ShowStatus)
+    status:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -8)
+    local statusNote = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    statusNote:SetPoint("TOPLEFT", status, "BOTTOMLEFT", 0, -4)
+    statusNote:SetWidth(560)
+    statusNote:SetJustifyH("LEFT")
+    statusNote:SetTextColor(0.8, 0.8, 0.8)
+    statusNote:SetText(L["Copy these lines into your bug report."])
+
+    -- Les réglages ont pu changer ailleurs (icône, commande) : on relit tout.
+    panel:SetScript("OnShow", function(self)
+        for _, box in ipairs(self.boxes) do
+            box:SetChecked(box.get() and true or false)
+        end
+    end)
+    return panel
+end
+
+-- À la connexion : la langue des textes (celle de GearQuest) est connue.
+local function RegisterOptionsPanel()
+    if optionsPanel then
+        return
+    end
+    local ok, err = pcall(function()
+        optionsPanel = BuildOptionsPanel()
+        if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
+            optionsCategory = Settings.RegisterCanvasLayoutCategory(optionsPanel, optionsPanel.name)
+            Settings.RegisterAddOnCategory(optionsCategory)
+        elseif InterfaceOptions_AddCategory then
+            InterfaceOptions_AddCategory(optionsPanel)
+        end
+    end)
+    if not ok then
+        NoteError("GearAutopilot:Options", err)
+    end
+end
+
+if IsLoggedIn and IsLoggedIn() then
+    RegisterOptionsPanel()
+else
+    local loginFrame = CreateFrame("Frame")
+    loginFrame:RegisterEvent("PLAYER_LOGIN")
+    loginFrame:SetScript("OnEvent", function(self)
+        self:UnregisterAllEvents()
+        RegisterOptionsPanel()
+    end)
+end
+
+-- Ouvre le panneau d'options (bouton Options de la fenêtre).
+function ns.OpenOptions()
+    if optionsCategory and Settings and Settings.OpenToCategory then
+        local id = optionsCategory.GetID and optionsCategory:GetID() or optionsCategory.ID
+        Settings.OpenToCategory(id)
+    elseif optionsPanel and InterfaceOptionsFrame_OpenToCategory then
+        -- Ancienne interface : il faut souvent l'appeler deux fois.
+        InterfaceOptionsFrame_OpenToCategory(optionsPanel)
+        InterfaceOptionsFrame_OpenToCategory(optionsPanel)
+    end
+end
 end
 
 SLASH_GEARAUTOPILOT1 = "/autopilot"

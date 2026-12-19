@@ -18,14 +18,28 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 - Two-handers are compared to main hand + off hand
 - When the objective is not GearQuest's #1, the window explains why
 - Skips items whose quest chain starts above your level (with QuestieDB, installed with Questie)
-- **Too hard quests**: a reward from a quest outside a dungeon waits until you are 4 levels under the item's level; dungeon quests, done in a group, are always suggested (on by default, `/autopilot quests` to turn it off)
+- **Too hard quests**: a reward from a quest outside a dungeon waits until you are 4 levels under the item's level; dungeon quests, done in a group, are always suggested (on by default, can be turned off in the options)
 - **Professions**: crafted items that bind when picked up, and items that need a profession to be worn ("Requires Engineering (100)"), are only suggested for your professions (the ones this character knows, or the ones you pick)
 - Drop chances of boss loot (with AtlasLoot Forever)
+- **Options panel**: every setting in Esc > Options > AddOns > Gear Autopilot, or with the **Options** button of the window
 - English and French
 
 Procs and "Use:" effects are not counted in the points. Mana and health per 5 sec are.
 
-## Commands
+## Options
+
+Esc > Options > AddOns > Gear Autopilot, or the **Options** button at the top left of the window:
+
+- Hide too hard quests outside dungeons (on by default)
+- Upgrade alerts, gain in item tooltips, minimap icon
+- Open the window, choose my professions, put the window back in the middle
+- Show versions and errors in the chat, to report a bug
+
+Minimap icon: left-click opens the window, right-click opens the main objective in GearQuest.
+
+### Chat shortcuts (optional)
+
+Everything above is in the options panel; these are only shortcuts.
 
 | Command | |
 |---|---|
@@ -37,8 +51,6 @@ Procs and "Use:" effects are not counted in the points. Mana and health per 5 se
 | `/autopilot professions` | choose your professions (also `/autopilot metiers`, or the **Professions** button of the window) |
 | `/autopilot reset` | put the window back in the middle |
 | `/autopilot status` | versions and errors, to report a bug |
-
-Minimap icon: left-click opens the window, right-click opens the main objective in GearQuest.
 
 ## Requirements
 

@@ -2,6 +2,7 @@ package-as: GearAutopilot
 
 ignore:
   - README.md
+  - CLAUDE.md
   - dist
   - .github
 

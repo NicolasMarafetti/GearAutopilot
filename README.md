@@ -22,6 +22,7 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 - **Professions**: crafted items that bind when picked up, and items that need a profession to be worn ("Requires Engineering (100)"), are only suggested for your professions (the ones this character knows, or the ones you pick)
 - Drop chances of boss loot (with AtlasLoot Forever)
 - **Options panel**: every setting in Esc > Options > AddOns > Gear Autopilot, or with the **Options** button of the window
+- **Feedback in two clicks**: the speech bubble at the top of the window gives you a link to paste in your browser and a report already written (versions, settings, errors; nothing personal)
 - English and French
 
 Procs and "Use:" effects are not counted in the points. Mana and health per 5 sec are.
@@ -33,7 +34,7 @@ Esc > Options > AddOns > Gear Autopilot, or the **Options** button at the top le
 - Hide too hard quests outside dungeons (on by default)
 - Upgrade alerts, gain in item tooltips, minimap icon
 - Open the window, choose my professions, put the window back in the middle
-- Show versions and errors in the chat, to report a bug
+- Give my feedback or report a bug (also the speech bubble at the top of the window)
 
 Minimap icon: left-click opens the window, right-click opens the main objective in GearQuest.
 
@@ -50,7 +51,8 @@ Everything above is in the options panel; these are only shortcuts.
 | `/autopilot quests` | hide or show too hard quests outside dungeons (also `/autopilot quetes`) |
 | `/autopilot professions` | choose your professions (also `/autopilot metiers`, or the **Professions** button of the window) |
 | `/autopilot reset` | put the window back in the middle |
-| `/autopilot status` | versions and errors, to report a bug |
+| `/autopilot status` | versions and errors in the chat |
+| `/autopilot feedback` | the feedback window (also `/autopilot avis`) |
 
 ## Requirements
 
@@ -67,10 +69,19 @@ Gear Autopilot works without them; they make the quest chain guide more precise 
 | Forever Dungeon Journal | the dungeon level range |
 | [AtlasLoot Classic Forever](https://www.curseforge.com/wow/addons/atlasloot-forever) (with its Dungeons and Raids module) | boss drop chances, after the boss name and below the description (needs QuestieDB too, to know which creatures drop the item) |
 
+## Feedback
+
+A bug, a wrong suggestion, an idea? Every message is read.
+
+- In game: click the **speech bubble** at the top of the Gear Autopilot window. Copy a link into your browser and paste the report that comes with it.
+- Or directly: [comments on CurseForge](https://www.curseforge.com/wow/addons/gear-autopilot/comments) or [an issue on GitHub](https://github.com/NicolasMarafetti/GearAutopilot/issues/new).
+
 Made for WoW: Forever.
 
 ---
 
 **Français** : Gear Autopilot compare le #1 de GearQuest Forever pour chaque emplacement à ce que tu portes, calcule le vrai gain en points et t'indique l'amélioration qui rapporte le plus. L'interface est en français quand GearQuest (ou le jeu) est en français.
+
+Un bug, une idée ? Clique sur la **bulle** en haut de la fenêtre : un lien à coller dans ton navigateur et un rapport déjà écrit.
 
 Seul GearQuest Forever est obligatoire. Add-ons recommandés (optionnels) : Questie (avec QuestieDB) et TomTom pour le guide des suites de quêtes (qui voir, où aller, flèche et carte), Forever Dungeon Journal pour les niveaux des donjons, AtlasLoot Classic Forever pour les chances de drop des boss.

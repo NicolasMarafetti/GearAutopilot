@@ -1,5 +1,14 @@
 # Gear Autopilot
 
+## 0.5.7
+
+- **Feedback**: a bug, a wrong suggestion, an idea? Click the new speech bubble at the top of the window (next to **Options**), or "Give my feedback or report a bug" in Esc > Options > AddOns > Gear Autopilot. A window opens with:
+  - a link to the CurseForge comments, and a GitHub link that opens an issue with the report already filled in. Click a link, Ctrl+C, then paste it in your web browser.
+  - a report ready to paste: versions of the game, Gear Autopilot, GearQuest and the add-ons that help it (Questie, TomTom, AtlasLoot...), your level, race and class, your main objective, your settings and the errors. Nothing personal: no character name, no realm.
+  - "Copied!" shows when you press Ctrl+C.
+- Errors of Gear Autopilot itself are now kept for this report, not only the GearQuest calls that fail. The first one shows a message in the chat that points to the speech bubble.
+- "Show versions and errors in the chat" is replaced by this window in the options panel (the `/autopilot status` shortcut still prints them in the chat). Shortcut: `/autopilot feedback`.
+
 ## 0.5.6
 
 - Options panel: Esc > Options > AddOns > Gear Autopilot, or the new **Options** button at the top left of the window. Every setting is there, no command to remember:

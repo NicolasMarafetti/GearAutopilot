@@ -149,7 +149,7 @@ local function NoteError(name, message)
     errors[name] = tostring(message)
     if warmedUp and not errorHintShown then
         errorHintShown = true
-        Print(L["A GearQuest call failed (%s). In Esc > Options > AddOns > Gear Autopilot, click \"Show versions and errors in the chat\" and send the result to the author."]:format(name))
+        Print(L["A GearQuest call failed (%s). Click the speech bubble at the top of the Gear Autopilot window to send it to the author: the report is already written."]:format(name))
     end
 end
 
@@ -3450,6 +3450,32 @@ local function BuildUI()
         GameTooltip:Hide()
     end)
 
+    -- Donner son avis : une bulle à droite du bouton Options (la barre de
+    -- titre n'a pas la place pour un texte).
+    frame.feedbackBtn = CreateFrame("Button", "GearAutopilotFeedbackButton", frame, "UIPanelButtonTemplate")
+    frame.feedbackBtn:SetSize(28, 18)
+    frame.feedbackBtn:SetPoint("LEFT", frame.optionsBtn, "RIGHT", 4, 0)
+    frame.feedbackBtn:SetFrameLevel(frame:GetFrameLevel() + 10)
+    frame.feedbackBtn:SetText("")
+    local bubble = frame.feedbackBtn:CreateTexture(nil, "OVERLAY")
+    bubble:SetSize(14, 14)
+    bubble:SetPoint("CENTER", 0, 0)
+    bubble:SetTexture("Interface\\GossipFrame\\GossipGossipIcon")
+    frame.feedbackBtn:SetScript("OnClick", function()
+        if ns.OpenFeedback then
+            ns.OpenFeedback()
+        end
+    end)
+    frame.feedbackBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(L["Feedback"])
+        GameTooltip:AddLine(L["A bug, a wrong suggestion, an idea? Tell the author in two clicks."], 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    frame.feedbackBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
     -- Navigation entre les objectifs (1 = le meilleur).
     frame.prev = NavButton(frame, "Prev")
     frame.prev:SetPoint("TOPLEFT", frame, "TOPLEFT", 66, -28)
@@ -4466,9 +4492,347 @@ local function ShowHelp()
         L["/autopilot professions: choose your professions (crafted items that bind when picked up)"],
         L["/autopilot reset: put the window back in the middle"],
         L["/autopilot status: versions and errors, to report a bug"],
+        L["/autopilot feedback: give your feedback or report a bug"],
     }) do
         DEFAULT_CHAT_FRAME:AddMessage("  " .. line)
     end
+end
+
+---------------------------------------------------------------------------
+-- Donner son avis : une fenêtre avec des liens à copier (CurseForge, GitHub
+-- déjà rempli) et un rapport prêt à coller (versions, réglages, erreurs, rien
+-- de personnel). Le jeu ne peut pas ouvrir de page web ni écrire dans le
+-- presse-papiers : le joueur sélectionne et fait Ctrl+C.
+---------------------------------------------------------------------------
+
+do
+local CURSEFORGE_URL = "https://www.curseforge.com/wow/addons/gear-autopilot/comments"
+local GITHUB_URL = "https://github.com/NicolasMarafetti/GearAutopilot/issues/new"
+local OTHER_ADDONS = { "Questie", "QuestieDB", "TomTom", "AtlasLootClassic", "ForeverDungeonJournal" }
+local MAX_LUA_ERRORS = 5
+local MAX_REPORT_IN_URL = 1800
+local isAddOnLoaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
+
+-- Erreurs Lua de Gear Autopilot lui-même (pas seulement des appels à
+-- GearQuest) : gardées pour le rapport, sans rien changer à l'affichage du jeu.
+local luaErrors, luaErrorOrder = {}, {}
+
+local function NoteLuaError(message)
+    local text = tostring(message)
+    if not text:find("GearAutopilot", 1, true) then
+        return
+    end
+    if luaErrors[text] then
+        luaErrors[text] = luaErrors[text] + 1
+        return
+    end
+    if #luaErrorOrder >= MAX_LUA_ERRORS then
+        return
+    end
+    luaErrors[text] = 1
+    luaErrorOrder[#luaErrorOrder + 1] = text
+    if not errorHintShown then
+        errorHintShown = true
+        C_Timer.After(2, function()
+            Print(L["Gear Autopilot hit an error. Click the speech bubble at the top of its window to send it to the author: the report is already written."])
+        end)
+    end
+end
+
+if geterrorhandler and seterrorhandler then
+    local previous = geterrorhandler()
+    seterrorhandler(function(message, ...)
+        pcall(NoteLuaError, message)
+        if previous then
+            return previous(message, ...)
+        end
+    end)
+end
+
+-- Texte brut : sans couleurs ni liens, et sans "|" (le champ de saisie les
+-- prendrait pour des codes).
+local function Plain(text)
+    text = tostring(text or "")
+    text = text:gsub("|H.-|h(.-)|h", "%1"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|", "/")
+    return text
+end
+
+local function OnOff(value)
+    return value and L["on"] or L["off"]
+end
+
+local function Report()
+    local lines = {}
+    local function Add(text)
+        lines[#lines + 1] = Plain(text)
+    end
+    local db = DB()
+
+    local version = getAddOnMetadata and getAddOnMetadata(ADDON_NAME, "Version") or "?"
+    Add(L["Gear Autopilot version: %s"]:format(version))
+    Add(L["GearQuest version: %s (tested with %s)"]:format(GQVersion(), TESTED_GQ_VERSION))
+    local gameVersion, build = GetBuildInfo()
+    Add(L["Game: %s (%s), language %s"]:format(tostring(gameVersion), tostring(build), GetLocale()))
+    local _, raceToken = UnitRace("player")
+    local _, classToken = UnitClass("player")
+    Add(L["Character: level %d %s %s (%s)"]:format(UnitLevel("player") or 0, tostring(raceToken),
+        tostring(classToken), tostring(UnitFactionGroup("player"))))
+
+    local others = {}
+    for _, name in ipairs(OTHER_ADDONS) do
+        if isAddOnLoaded and isAddOnLoaded(name) then
+            local v = getAddOnMetadata and getAddOnMetadata(name, "Version")
+            others[#others + 1] = v and (name .. " " .. v) or name
+        end
+    end
+    Add(L["Other add-ons: %s"]:format(#others > 0 and table.concat(others, ", ") or L["none"]))
+
+    local best = state.results and state.results[1]
+    if best and best.entry and best.entry.itemId then
+        Add(L["Main objective: %s (item %d, %s, +%s pts)"]:format(ItemName(best.entry, best.targetLink or best.entry.itemId),
+            best.entry.itemId, tostring(best.slotName), FormatNumber(best.gain or 0)))
+    else
+        Add(L["Main objective: %s"]:format(state.message or L["none"]))
+    end
+
+    local chosen = Prof.Chosen()
+    local profs = {}
+    for prof in pairs(chosen or {}) do
+        profs[#profs + 1] = prof
+    end
+    table.sort(profs)
+    Add(L["Professions: %s"]:format(chosen and (#profs > 0 and table.concat(profs, ", ") or L["none"]) or L["automatic"]))
+    Add(L["Upgrade alerts: %s · Tooltip gain: %s"]:format(OnOff(db.notify), OnOff(db.tooltip)))
+    Add(L["Too hard quests outside dungeons: %s"]:format(db.hideHardQuests and L["hidden"] or L["shown"]))
+
+    local missing = MissingFunctions()
+    if #missing == 0 then
+        Add(L["All GearQuest functions found."])
+    else
+        Add(L["Missing GearQuest functions: %s"]:format(table.concat(missing, ", ")))
+    end
+    if QuestDB() then
+        Add(L["QuestieDB found: quest chains are checked against your level."])
+    else
+        Add(L["QuestieDB not found: quest chains are not checked against your level."])
+    end
+    if questDBMessage then
+        Add("  QuestieDB : " .. questDBMessage)
+    end
+    if #unknownOrder > 0 then
+        Add(L["Stats not counted (unknown to Gear Autopilot): %s"]:format(table.concat(unknownOrder, ", ")))
+    end
+    if #errorOrder == 0 and #luaErrorOrder == 0 then
+        Add(L["No error."])
+    else
+        Add(L["Errors:"])
+        for _, name in ipairs(errorOrder) do
+            Add("  " .. name .. " : " .. errors[name])
+        end
+        for _, text in ipairs(luaErrorOrder) do
+            local count = luaErrors[text]
+            Add("  Lua : " .. text .. (count > 1 and (" (x" .. count .. ")") or ""))
+        end
+    end
+    return table.concat(lines, "\n"), version
+end
+
+local function UrlEncode(text)
+    text = text:gsub("\n", "\r\n"):gsub("([^%w%-%.%_%~ ])", function(c)
+        return ("%%%02X"):format(c:byte())
+    end)
+    return (text:gsub(" ", "+"))
+end
+
+-- Lien GitHub qui ouvre un ticket déjà rempli avec le rapport.
+local function GitHubLink(report, version)
+    if #report > MAX_REPORT_IN_URL then
+        report = report:sub(1, MAX_REPORT_IN_URL) .. "\n…"
+    end
+    local body = L["Describe here what happened, or your idea:"] .. "\n\n\n\n```\n" .. report .. "\n```"
+    return GITHUB_URL .. "?title=" .. UrlEncode("Gear Autopilot " .. version .. " : ") .. "&body=" .. UrlEncode(body)
+end
+
+local feedbackFrame
+local copiedToken = 0
+
+-- « Copié ! » en bas de la fenêtre, pendant 2 secondes.
+local function ShowCopied()
+    copiedToken = copiedToken + 1
+    local token = copiedToken
+    feedbackFrame.copied:Show()
+    C_Timer.After(2, function()
+        if token == copiedToken then
+            feedbackFrame.copied:Hide()
+        end
+    end)
+end
+
+-- Un champ qu'on ne peut pas modifier : un clic sélectionne tout, Ctrl+C
+-- copie et affiche « Copié ! ».
+local function CopyBox(box)
+    box:SetAutoFocus(false)
+    if box.SetMaxLetters then
+        box:SetMaxLetters(0)
+    end
+    box:SetScript("OnEditFocusGained", function(self)
+        self:HighlightText()
+    end)
+    box:SetScript("OnMouseUp", function(self)
+        self:HighlightText()
+    end)
+    box:SetScript("OnTextChanged", function(self, userInput)
+        if userInput then
+            self:SetText(self.value or "")
+            self:HighlightText()
+        end
+    end)
+    box:SetScript("OnEscapePressed", function(self)
+        self:ClearFocus()
+        feedbackFrame:Hide()
+    end)
+    if box:HasScript("OnKeyDown") then
+        box:SetScript("OnKeyDown", function(_, key)
+            if key == "C" and IsControlKeyDown() then
+                ShowCopied()
+            end
+        end)
+    end
+end
+
+local function SetCopyText(box, text)
+    box.value = text
+    box:SetText(text)
+    box:SetCursorPosition(0)
+end
+
+local function Note(frame, anchor, y, text, template, x)
+    local note = frame:CreateFontString(nil, "OVERLAY", template or "GameFontHighlight")
+    note:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", x or 0, y)
+    note:SetWidth(480)
+    note:SetJustifyH("LEFT")
+    note:SetText(text)
+    return note
+end
+
+local function LinkRow(frame, anchor, y, label, x)
+    local text = Note(frame, anchor, y, label, "GameFontNormal", x)
+    local box = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
+    box:SetSize(474, 20)
+    box:SetPoint("TOPLEFT", text, "BOTTOMLEFT", 6, -4)
+    box:SetFontObject("GameFontHighlightSmall")
+    CopyBox(box)
+    return box
+end
+
+local function BuildFeedbackFrame()
+    local frame = CreateFrame("Frame", "GearAutopilotFeedback", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    frame:SetSize(510, 470)
+    frame:SetPoint("CENTER")
+    frame:SetFrameStrata("DIALOG")
+    frame:SetClampedToScreen(true)
+    frame:SetMovable(true)
+    frame:EnableMouse(true)
+    frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", frame.StartMoving)
+    frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+    local bg = frame:CreateTexture(nil, "BACKGROUND", nil, -8)
+    bg:SetAllPoints()
+    bg:SetColorTexture(PANEL_BG[1], PANEL_BG[2], PANEL_BG[3], PANEL_BG[4])
+    ApplyMetalEdge(frame, 16)
+    tinsert(UISpecialFrames, frame:GetName())
+
+    local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", 2, 2)
+
+    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 16, -14)
+    title:SetText(L["Feedback"])
+    title:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+
+    local intro = Note(frame, title, -8,
+        L["A bug, a wrong suggestion, an idea? Tell me, every message is read. Two steps:"])
+
+    local step1 = Note(frame, intro, -12,
+        L["1. Click a link, press Ctrl+C, then paste it in your web browser (Ctrl+V)."])
+    frame.curseBox = LinkRow(frame, step1, -8,
+        L["CurseForge: leave a comment"])
+    frame.githubBox = LinkRow(frame, frame.curseBox, -10,
+        L["GitHub: open an issue (needs a GitHub account, the report is already filled in)"], -6)
+
+    local step2 = Note(frame, frame.githubBox, -16,
+        L["2. On CurseForge, also paste this report: click it, Ctrl+C, then Ctrl+V in your comment. It tells me your versions, settings and errors. Nothing personal: no character name, no realm."],
+        nil, -6)
+
+    local reportBg = CreateFrame("Frame", nil, frame, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    reportBg:SetPoint("TOPLEFT", step2, "BOTTOMLEFT", 0, -8)
+    reportBg:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -14, 44)
+    local reportTex = reportBg:CreateTexture(nil, "BACKGROUND")
+    reportTex:SetAllPoints()
+    reportTex:SetColorTexture(0, 0, 0, 0.45)
+
+    local scroll = CreateFrame("ScrollFrame", "GearAutopilotFeedbackScroll", reportBg, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 6, -6)
+    scroll:SetPoint("BOTTOMRIGHT", -26, 6)
+    local report = CreateFrame("EditBox", nil, scroll)
+    report:SetMultiLine(true)
+    report:SetFontObject("GameFontHighlightSmall")
+    report:SetWidth(440)
+    scroll:SetScrollChild(report)
+    CopyBox(report)
+    frame.report = report
+
+    local refresh = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    refresh:SetSize(150, 22)
+    refresh:SetPoint("BOTTOMLEFT", 14, 14)
+    refresh:SetText(L["Update the report"])
+    refresh:SetScript("OnClick", function()
+        ns.FillFeedback()
+    end)
+    local done = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    done:SetSize(100, 22)
+    done:SetPoint("BOTTOMRIGHT", -14, 14)
+    done:SetText(CLOSE or L["Close"])
+    done:SetScript("OnClick", function()
+        frame:Hide()
+    end)
+    frame.copied = frame:CreateFontString(nil, "OVERLAY", "GameFontGreen")
+    frame.copied:SetPoint("BOTTOM", 0, 19)
+    frame.copied:SetText(L["Copied!"])
+    frame.copied:Hide()
+
+    frame:SetScript("OnShow", function()
+        ns.FillFeedback()
+    end)
+    frame:Hide()
+    return frame
+end
+
+function ns.FillFeedback()
+    if not feedbackFrame then
+        return
+    end
+    local ok, report, version = pcall(Report)
+    if not ok then
+        report, version = "Report failed: " .. Plain(report), "?"
+    end
+    SetCopyText(feedbackFrame.curseBox, CURSEFORGE_URL)
+    SetCopyText(feedbackFrame.githubBox, GitHubLink(report, version))
+    SetCopyText(feedbackFrame.report, report)
+end
+
+-- Ouvre la fenêtre (bulle de la fenêtre, panneau d'options).
+function ns.OpenFeedback()
+    if not feedbackFrame then
+        feedbackFrame = BuildFeedbackFrame()
+    end
+    if feedbackFrame:IsShown() then
+        ns.FillFeedback()
+    else
+        feedbackFrame:Show()
+    end
+    feedbackFrame:Raise()
+end
 end
 
 ---------------------------------------------------------------------------
@@ -4612,16 +4976,19 @@ local function BuildOptionsPanel()
     local reset = PanelButton(panel, L["Put the window back in the middle"], 220, ResetPosition)
     reset:SetPoint("LEFT", profs, "RIGHT", 8, 0)
 
-    -- Signaler un bug
-    heading = Heading(panel, open, -18, L["Report a bug"])
-    local status = PanelButton(panel, L["Show versions and errors in the chat"], 290, ShowStatus)
-    status:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -8)
-    local statusNote = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    statusNote:SetPoint("TOPLEFT", status, "BOTTOMLEFT", 0, -4)
-    statusNote:SetWidth(560)
-    statusNote:SetJustifyH("LEFT")
-    statusNote:SetTextColor(0.8, 0.8, 0.8)
-    statusNote:SetText(L["Copy these lines into your bug report."])
+    -- Donner son avis, signaler un bug
+    heading = Heading(panel, open, -18, L["Feedback"])
+    local feedback = PanelButton(panel, L["Give my feedback or report a bug"], 290, function()
+        CloseGameOptions()
+        ns.OpenFeedback()
+    end)
+    feedback:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -8)
+    local feedbackNote = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    feedbackNote:SetPoint("TOPLEFT", feedback, "BOTTOMLEFT", 0, -4)
+    feedbackNote:SetWidth(560)
+    feedbackNote:SetJustifyH("LEFT")
+    feedbackNote:SetTextColor(0.8, 0.8, 0.8)
+    feedbackNote:SetText(L["Links to copy, and a report already written with your versions and errors. Also the speech bubble at the top of the window."])
 
     -- Les réglages ont pu changer ailleurs (icône, commande) : on relit tout.
     panel:SetScript("OnShow", function(self)
@@ -4711,6 +5078,8 @@ SlashCmdList.GEARAUTOPILOT = function(msg)
         ResetPosition()
     elseif msg == "status" or msg == "statut" then
         ShowStatus()
+    elseif msg == "feedback" or msg == "avis" or msg == "bug" then
+        ns.OpenFeedback()
     elseif msg == "mains" or msg == "hands" then
         -- Diagnostic : le détail du calcul de la main gauche et des deux-mains.
         ns.handTrace = nil

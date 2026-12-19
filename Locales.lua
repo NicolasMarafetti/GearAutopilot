@@ -140,7 +140,7 @@ translations.frFR = {
     ["Too hard quests outside dungeons: shown."] = "Quêtes hors donjon trop dures : proposées.",
     ["Window position reset."] = "Position de la fenêtre remise à zéro.",
     ["GearQuest %s may not work with this version of Gear Autopilot (tested with %s). Missing: %s. Details in Esc > Options > AddOns > Gear Autopilot."] = "GearQuest %s ne marche peut-être pas avec cette version de Gear Autopilot (testé avec %s). Manque : %s. Détails dans Échap > Options > AddOns > Gear Autopilot.",
-    ["A GearQuest call failed (%s). In Esc > Options > AddOns > Gear Autopilot, click \"Show versions and errors in the chat\" and send the result to the author."] = "Un appel à GearQuest a échoué (%s). Dans Échap > Options > AddOns > Gear Autopilot, clique sur « Afficher versions et erreurs dans le chat » et envoie le résultat à l’auteur.",
+    ["A GearQuest call failed (%s). Click the speech bubble at the top of the Gear Autopilot window to send it to the author: the report is already written."] = "Un appel à GearQuest a échoué (%s). Clique sur la bulle en haut de la fenêtre de Gear Autopilot pour l’envoyer à l’auteur : le rapport est déjà écrit.",
 
     -- /autopilot status
     ["Gear Autopilot version: %s"] = "Version de Gear Autopilot : %s",
@@ -188,9 +188,31 @@ translations.frFR = {
     ["Open the window"] = "Ouvrir la fenêtre",
     ["Choose my professions"] = "Choisir mes métiers",
     ["Put the window back in the middle"] = "Remettre la fenêtre au milieu",
-    ["Report a bug"] = "Signaler un bug",
-    ["Show versions and errors in the chat"] = "Afficher versions et erreurs dans le chat",
-    ["Copy these lines into your bug report."] = "Copie ces lignes dans ton signalement de bug.",
+    ["Feedback"] = "Donner mon avis",
+    ["Give my feedback or report a bug"] = "Donner mon avis ou signaler un bug",
+    ["Links to copy, and a report already written with your versions and errors. Also the speech bubble at the top of the window."] = "Des liens à copier, et un rapport déjà écrit avec tes versions et tes erreurs. Aussi avec la bulle en haut de la fenêtre.",
+
+    -- Donner son avis (bulle de la fenêtre)
+    ["A bug, a wrong suggestion, an idea? Tell the author in two clicks."] = "Un bug, une mauvaise suggestion, une idée ? Dis-le à l'auteur en deux clics.",
+    ["A bug, a wrong suggestion, an idea? Tell me, every message is read. Two steps:"] = "Un bug, une mauvaise suggestion, une idée ? Dis-le-moi, je lis tous les messages. En deux étapes :",
+    ["1. Click a link, press Ctrl+C, then paste it in your web browser (Ctrl+V)."] = "1. Clique sur un lien, fais Ctrl+C, puis colle-le dans ton navigateur web (Ctrl+V).",
+    ["CurseForge: leave a comment"] = "CurseForge : laisser un commentaire",
+    ["GitHub: open an issue (needs a GitHub account, the report is already filled in)"] = "GitHub : ouvrir un ticket (il faut un compte GitHub, le rapport est déjà rempli)",
+    ["2. On CurseForge, also paste this report: click it, Ctrl+C, then Ctrl+V in your comment. It tells me your versions, settings and errors. Nothing personal: no character name, no realm."] = "2. Sur CurseForge, colle aussi ce rapport : clique dessus, Ctrl+C, puis Ctrl+V dans ton commentaire. Il m'indique tes versions, tes réglages et tes erreurs. Rien de personnel : ni nom de personnage, ni royaume.",
+    ["Copied!"] = "Copié !",
+    ["Update the report"] = "Mettre à jour le rapport",
+    ["Close"] = "Fermer",
+    ["Describe here what happened, or your idea:"] = "Décris ici ce qui s'est passé, ou ton idée :",
+    ["Game: %s (%s), language %s"] = "Jeu : %s (%s), langue %s",
+    ["Character: level %d %s %s (%s)"] = "Personnage : niveau %d %s %s (%s)",
+    ["Other add-ons: %s"] = "Autres add-ons : %s",
+    ["Main objective: %s (item %d, %s, +%s pts)"] = "Objectif principal : %s (objet %d, %s, +%s pts)",
+    ["Main objective: %s"] = "Objectif principal : %s",
+    ["Professions: %s"] = "Métiers : %s",
+    ["automatic"] = "automatique",
+    ["none"] = "aucun",
+    ["Gear Autopilot hit an error. Click the speech bubble at the top of its window to send it to the author: the report is already written."] = "Gear Autopilot a rencontré une erreur. Clique sur la bulle en haut de sa fenêtre pour l'envoyer à l'auteur : le rapport est déjà écrit.",
+    ["/autopilot feedback: give your feedback or report a bug"] = "/autopilot avis : donner ton avis ou signaler un bug",
 }
 
 -- Même choix de langue que GearQuest (Locales/Locale.lua de GearQuest).

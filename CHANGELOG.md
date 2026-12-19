@@ -2,10 +2,6 @@
 
 ## 0.5.8
 
-- Fixed: Gear Autopilot 0.5.7 did not load at all (no window, no minimap icon, no options panel). Sorry! Everything from 0.5.7 now works, including the feedback window.
-
-## 0.5.7
-
 - **Feedback**: a bug, a wrong suggestion, an idea? Click the new speech bubble at the top of the window (next to **Options**), or "Give my feedback or report a bug" in Esc > Options > AddOns > Gear Autopilot. A window opens with:
   - a link to the CurseForge comments, and a GitHub link that opens an issue with the report already filled in. Click a link, Ctrl+C, then paste it in your web browser.
   - a report ready to paste: versions of the game, Gear Autopilot, GearQuest and the add-ons that help it (Questie, TomTom, AtlasLoot...), your level, race and class, your main objective, your settings and the errors. Nothing personal: no character name, no realm.

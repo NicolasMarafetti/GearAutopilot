@@ -7,7 +7,7 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 ## Features
 
 - A window in the GearQuest style: the item, the stats you gain and lose, and where to get it
-- **Quest chain guide**: for an item from a quest chain, what to do right now (who to see or kill, and where) and every step of the chain, ticked as you go, with **Arrow** (TomTom) and **Map** buttons
+- **Quest chain guide**: for an item from a quest or a quest chain, what to do right now (who to see or kill, and where) and every step of the chain, ticked as you go, with **Arrow** (TomTom) and **Map** buttons. Optional lead-in quests are marked "(optional)", with the quest they lead to and who gives it if you skip them
 - ◀ ▶ to browse the next upgrades, ranked by gain
 - **Track**, **Remove** and **Open in GearQuest** buttons
 - **Alerts**: when your main objective changes, a chat message and a glowing minimap icon

@@ -1,5 +1,28 @@
 # Gear Autopilot
 
+## 0.5.6
+
+- Options panel: Esc > Options > AddOns > Gear Autopilot, or the new **Options** button at the top left of the window. Every setting is there, no command to remember:
+  - "Hide too hard quests outside dungeons" (added in 0.5.5)
+  - "Upgrade alerts", "Gain in item tooltips" and "Minimap icon", which only had chat commands before
+  - buttons to open the window, choose your professions, put the window back in the middle, and show versions and errors in the chat to report a bug
+  - Messages that told you to type a command now point to this panel.
+- Quest rewards that GearQuest knows only by the quest's name now get the full step-by-step guide. Before, Gravestone Scepter only said "Reward from the quest 'Blackfathom Villainy'" with a map point in Darnassus, but that quest is not given there: Argent Guard Thaelrid gives it inside Blackfathom Deeps.
+  - The quest is found in QuestieDB from the item itself, for your faction: Blackfathom Villainy is a different quest for the Alliance and for the Horde. When it cannot tell which one, nothing changes.
+  - These items now also wait until you reach the level the quest asks for, like the other quest chains.
+- Optional lead-in quests now show in the guide, marked "(optional)". For Blackfathom Villainy: "Optional: accept "In Search of Thaelrid" from Dawnwatcher Shaedlass.", then "It leads to "Blackfathom Villainy": turn it in before you accept that quest." and "You can also skip it and accept "Blackfathom Villainy" from Argent Guard Thaelrid."
+  - Only when a single lead-in is open to your race and class. Once you have taken the next quest, the lead-in is ticked.
+  - Their level does not count to decide whether a chain is too high for you.
+  - Needs QuestieDB (installed with Questie), like the rest of the guide.
+- The steps of the guide now have one line per action, with a label in front: "Take", "Do", "Turn in", then "Choose" for the reward ("Get" for an item that starts a quest). Each line is ticked on its own. For Gravestone Scepter:
+  1. Take: In Search of Thaelrid (optional) – Dawnwatcher Shaedlass
+  2. Turn in: In Search of Thaelrid (optional) – Argent Guard Thaelrid
+  3. Take: Blackfathom Villainy – Argent Guard Thaelrid
+  4. Do: Blackfathom Villainy – dungeon Blackfathom Deeps (24-32)
+  5. Turn in: Blackfathom Villainy – Dawnwatcher Selgorm
+  6. Choose: Gravestone Scepter
+  - No "Do" line for a quest that only asks you to talk to someone.
+
 ## 0.5.5
 
 - Rare dungeon bosses (Deathsworn Captain, Ironspine, Blind Hunter...): an item that only drops from rare creatures inside a dungeon now counts for a tenth of its gain, since the boss is only there about 1 run in 10. Its slot drops in the list of objectives, and another item can win a ring, trinket or weapon place.
@@ -8,14 +31,9 @@
   - "Why not GearQuest's #1?" adds "(rare boss: gain ÷10)" to the gains it lists.
   - Rares from the open world, and items that also drop from a normal creature, are not divided. Needs QuestieDB (installed with Questie) to know the rank of the creatures; without it, nothing changes.
   - The gain shown in item tooltips stays the full gain.
-- Options panel: Esc > Options > AddOns > Gear Autopilot, or the new **Options** button at the top left of the window. Every setting is there, no command to remember:
-  - "Hide too hard quests outside dungeons" (new, see below)
-  - "Upgrade alerts", "Gain in item tooltips" and "Minimap icon", which only had chat commands before
-  - buttons to open the window, choose your professions, put the window back in the middle, and show versions and errors in the chat to report a bug
-  - Messages that told you to type a command now point to this panel.
 - New option "Hide too hard quests outside dungeons", on by default. A quest reward waits until you are 4 levels under the item's level, like GearQuest's "Manageable Quests", but quests done in a dungeon (in a group) are always suggested. With "Manageable Quests" off in GearQuest, Gravestone Scepter (Blackfathom Villainy, item level 29) is suggested from level 18, while a hard quest in the open world still waits.
   - "Why not GearQuest's #1?" says so: "#1 ...: quest outside a dungeon, too hard before level 25."
-  - Checkbox in the options panel (also `/autopilot quests`).
+  - Checkbox in the options panel since 0.5.6 (also `/autopilot quests`).
   - GearQuest tells which quests enter a dungeon; when it cannot tell, the item is kept.
 - Random suffix items now show their full name, as in GearQuest: "Ivycloth Cloak of Shadow Wrath" instead of "Ivycloth Cloak". The game only gives the base name, so the suffix comes from GearQuest. Also in the chat link, a shift-click on the objective, and "Replaces:" for a worn suffix item.
 

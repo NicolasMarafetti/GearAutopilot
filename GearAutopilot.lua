@@ -944,7 +944,8 @@ end
 -- preQuestGroup ; pour preQuestSingle (une seule suffit), celle déjà dans la
 -- suite, sinon la seule ouverte au joueur. S'il y a le choix, on n'en
 -- ajoute aucune plutôt que de deviner. Jamais une quête d'introduction :
--- elle est facultative (Trouble In Darkshore? avant la 729).
+-- elle est facultative (Trouble In Darkshore? avant la 729) et s'ajoute à
+-- part, marquée facultative (voir PlaceBreadcrumb).
 local function QuestPrerequisites(questId, inChain)
     local function usable(id)
         return QuestField(id, "breadcrumbForQuestId") ~= questId and QuestFitsPlayer(id)
@@ -979,12 +980,85 @@ end
 -- qu'elles demandent et que GearQuest n'a pas. GearQuest suit la "série" de
 -- Wowhead, qui peut commencer trop tard : pour Relic Hunter Belt, la série
 -- commence à la 731, qui demande la 729 (d'une autre série). Chaque étape
--- est { id, nom, requires = { ids des quêtes de la liste qu'elle demande } }.
+-- est { id, nom, requires = { ids des quêtes de la liste qu'elle demande } },
+-- plus optional = true et leadsTo = id pour une quête d'introduction.
 local MAX_ADDED_QUESTS = 12
 local chainStepsCache = setmetatable({}, { __mode = "k" })
+local rewardStepsCache = {}
+
+-- Le nom anglais d'une quête (QuestieDB traduit Get, pas GetRaw).
+local function QuestEnglishName(questId)
+    local db = QuestDB()
+    if db and type(db.Quest.GetRaw) == "function" then
+        local ok, name = pcall(db.Quest.GetRaw, questId, "name")
+        if ok and type(name) == "string" then
+            return name
+        end
+    end
+    return QuestField(questId, "name")
+end
+
+-- La quête qui donne l'objet, d'après QuestieDB (champ questRewards de
+-- l'objet), quand GearQuest n'a pas sa suite de quêtes : pour Gravestone
+-- Scepter, GearQuest ne donne que le nom "Blackfathom Villainy". L'objet
+-- peut venir de plusieurs quêtes (1200 pour l'Alliance, 6561 pour la
+-- Horde) : on garde celle ouverte au joueur ; s'il en reste plusieurs,
+-- celle qui porte le nom donné par GearQuest, sinon aucune.
+local function RewardQuest(entry)
+    local db = QuestDB()
+    local items = db and db.Item
+    if type(items) ~= "table" or type(items.Get) ~= "function" or type(entry.itemId) ~= "number" then
+        return nil
+    end
+    local ok, rewards = pcall(items.Get, entry.itemId, "questRewards")
+    local fits, seen = {}, {}
+    for _, id in ipairs(QuestIds(ok and rewards)) do
+        if not seen[id] and QuestFitsPlayer(id) then
+            seen[id] = true
+            fits[#fits + 1] = id
+        end
+    end
+    if #fits > 1 and type(entry.questName) == "string" then
+        local named = {}
+        for _, id in ipairs(fits) do
+            if QuestEnglishName(id) == entry.questName then
+                named[#named + 1] = id
+            end
+        end
+        fits = named
+    end
+    if #fits ~= 1 then
+        return nil
+    end
+    local id = fits[1]
+    local name = entry.questName
+    if type(name) ~= "string" or QuestEnglishName(id) ~= name then
+        name = QuestField(id, "name")
+    end
+    return id, type(name) == "string" and name or nil
+end
+
+-- Les étapes de GearQuest, sinon la quête trouvée dans QuestieDB (une
+-- seule étape, gardée par objet pour que les caches restent valables).
+local function BaseSteps(entry)
+    local steps = GQCall("Data", "QuestChainSteps", entry, 1)
+    if type(steps) == "table" and #steps > 0 then
+        return steps
+    end
+    if not entry.itemId or QuestDB() == nil then
+        return nil
+    end
+    local cached = rewardStepsCache[entry.itemId]
+    if cached == nil then
+        local questId, name = RewardQuest(entry)
+        cached = questId and { { questId, name } } or false
+        rewardStepsCache[entry.itemId] = cached
+    end
+    return cached or nil
+end
 
 function ChainSteps(entry)
-    local steps = GQCall("Data", "QuestChainSteps", entry, 1)
+    local steps = BaseSteps(entry)
     if type(steps) ~= "table" or #steps == 0 then
         return nil
     end
@@ -999,6 +1073,7 @@ function ChainSteps(entry)
         end
     end
     local hasDB = QuestDB() ~= nil
+    local PlaceBreadcrumb
     -- Place d'abord ce que la quête demande, puis renvoie ce qu'elle demande.
     local function PlaceBefore(questId)
         local requires = {}
@@ -1010,6 +1085,7 @@ function ChainSteps(entry)
                 inChain[pre] = true
                 added = added + 1
                 local preRequires = PlaceBefore(pre)
+                PlaceBreadcrumb(pre, preRequires)
                 local name = QuestField(pre, "name")
                 list[#list + 1] = { pre, type(name) == "string" and name or nil, requires = preRequires }
             end
@@ -1017,11 +1093,40 @@ function ChainSteps(entry)
         end
         return requires
     end
+    -- La quête d'introduction (facultative) d'une quête qui n'en demande
+    -- aucune autre : In Search of Thaelrid, à Darnassus, mène à Argent
+    -- Guard Thaelrid qui donne Blackfathom Villainy dans le donjon. Ajoutée
+    -- seulement s'il n'y en a qu'une ouverte au joueur. Elle compte dans
+    -- requires : la quête prise ou faite, l'introduction ne sert plus.
+    function PlaceBreadcrumb(questId, requires)
+        if not hasDB or #requires > 0 or added >= MAX_ADDED_QUESTS then
+            return
+        end
+        local choices = {}
+        for _, id in ipairs(QuestIds(QuestField(questId, "breadcrumbs"))) do
+            if not inChain[id] and QuestFitsPlayer(id) then
+                choices[#choices + 1] = id
+            end
+        end
+        if #choices ~= 1 then
+            return
+        end
+        local id = choices[1]
+        inChain[id] = true
+        added = added + 1
+        local idRequires = PlaceBefore(id)
+        local name = QuestField(id, "name")
+        list[#list + 1] = { id, type(name) == "string" and name or nil, requires = idRequires, optional = true, leadsTo = questId }
+        requires[#requires + 1] = id
+    end
     local previous
     for _, step in ipairs(steps) do
         local questId = type(step) == "table" and tonumber(step[1])
         if questId then
             local requires = PlaceBefore(questId)
+            if not previous then
+                PlaceBreadcrumb(questId, requires)
+            end
             if previous then
                 requires[#requires + 1] = previous
             end
@@ -1063,7 +1168,8 @@ local function ChainRequiredLevel(entry)
     end
     local needed, questName
     for _, step in ipairs(steps) do
-        local questId = type(step) == "table" and tonumber(step[1])
+        -- Une quête d'introduction se saute : son niveau ne compte pas.
+        local questId = type(step) == "table" and not step.optional and tonumber(step[1])
         if questId then
             local ok, level = pcall(db.Quest.Get, questId, "requiredLevel")
             if ok and type(level) == "number" and (not needed or level > needed) then
@@ -2482,13 +2588,24 @@ local function StaticPath(entry)
         local questId = type(step) == "table" and tonumber(step[1])
         if questId then
             local startedBy = IdList(DBGet("Quest", questId, "startedBy"))
+            -- Objectifs à faire (sinon il suffit de rendre la quête, comme
+            -- In Search of Thaelrid : aller voir Thaelrid).
+            local hasObjectives = DBGet("Quest", questId, "triggerEnd") ~= nil
+            for _, list in pairs(IdList(DBGet("Quest", questId, "objectives"))) do
+                if type(list) == "table" and next(list) ~= nil then
+                    hasObjectives = true
+                end
+            end
             local quest = {
+                hasObjectives = hasObjectives,
                 id = questId,
                 name = type(step[2]) == "string" and step[2] or nil,
                 starter = QuestGiver(startedBy),
                 finisher = QuestGiver(DBGet("Quest", questId, "finishedBy")),
                 objective = ObjectiveInfo(questId),
                 requires = step.requires,
+                optional = step.optional,
+                leadsTo = step.leadsTo,
             }
             local startItem = IdList(startedBy[3])[1]
             if type(startItem) == "number" then
@@ -2689,43 +2806,58 @@ local function BuildPath(entry, link)
         end
     end
 
-    -- Liste des étapes.
+    -- Liste des étapes : une ligne par action, avec son libellé devant
+    -- ("Prendre : ...", "Faire : ...", "Rendre : ..."). Pas de "Faire" pour
+    -- une quête sans objectif.
     local lines = {}
-    local function AddLine(text, status)
+    local function AddLine(label, text, suffix, status)
+        text = L["%s: %s"]:format(label, text)
+        if suffix then
+            text = text .. " – " .. suffix
+        end
         lines[#lines + 1] = { text = text, status = status }
     end
     for i, quest in ipairs(quests) do
         local title = QuestTitle(quest.id, quest.name)
+        if quest.optional then
+            title = L["%s (optional)"]:format(title)
+        end
         local st = states[i]
-        local questStatus = (st.done and "done") or (i == current and "current") or "todo"
+        local isCurrent = i == current
+        local ready = not st.done and st.logIndex and QuestReady(quest.id, st.logIndex)
+        local function Status(done, now)
+            return ((st.done or done) and "done") or (isCurrent and now and "current") or "todo"
+        end
+        local taken = st.logIndex ~= nil
+        local takeNow = not taken
         if quest.startItem then
             local have = getItemCount(quest.startItem.id) > 0
-            local itemDone = st.done or st.logIndex ~= nil or have
-            AddLine(L["Get %s"]:format(ItemNameById(quest.startItem.id)),
-                (itemDone and "done") or (i == current and "current") or "todo")
-            if i == current and not itemDone then
-                questStatus = "todo"
-            end
+            AddLine(L["Get"], ItemNameById(quest.startItem.id), nil, Status(taken or have, not have))
+            takeNow = not taken and have
         end
-        local suffix
-        local dungeon = quest.objective and quest.objective.dungeon
-        if dungeon and dungeon.name then
-            suffix = L["dungeon %s"]:format(dungeon.name)
-            if type(dungeon.level) == "string" and dungeon.level ~= "" then
-                suffix = suffix .. " (" .. dungeon.level .. ")"
-            end
-        elseif quest.finisher then
-            suffix = quest.finisher.name
+        local starter = quest.starter and quest.starter.name
+            or (quest.startItem and ItemNameById(quest.startItem.id))
+        AddLine(L["Take"], title, starter, Status(taken, takeNow))
+        local hasObjectives = quest.hasObjectives
+        if not hasObjectives and taken then
+            local _, total = OpenObjectives(quest.id, st.logIndex)
+            hasObjectives = total > 0
         end
-        AddLine(suffix and (title .. " – " .. suffix) or title, questStatus)
+        if hasObjectives then
+            local suffix
+            local dungeon = quest.objective and quest.objective.dungeon
+            if dungeon and dungeon.name then
+                suffix = L["dungeon %s"]:format(dungeon.name)
+                if type(dungeon.level) == "string" and dungeon.level ~= "" then
+                    suffix = suffix .. " (" .. dungeon.level .. ")"
+                end
+            end
+            AddLine(L["Do"], title, suffix, Status(ready, taken))
+        end
+        AddLine(L["Turn in"], title, quest.finisher and quest.finisher.name, Status(false, ready))
     end
     local lastState = states[#quests]
-    local readyLast = current == #quests and lastState.logIndex and QuestReady(quests[#quests].id, lastState.logIndex)
-    if readyLast then
-        lines[#lines].status = "done"
-    end
-    AddLine(L["Choose %s"]:format(rewardName),
-        (lastState.done and "done") or (readyLast and "current") or "todo")
+    AddLine(L["Choose"], rewardName, nil, lastState.done and "done" or "todo")
 
     -- Ce qu'il faut faire maintenant.
     local now, target = {}, nil
@@ -2761,6 +2893,8 @@ local function BuildPath(entry, link)
         elseif quest.starter then
             if quest.starter.object then
                 now[#now + 1] = L['Start "%s" at %s.']:format(title, quest.starter.name)
+            elseif quest.optional then
+                now[#now + 1] = L['Optional: accept "%s" from %s.']:format(title, quest.starter.name)
             else
                 now[#now + 1] = L['Accept "%s" from %s.']:format(title, quest.starter.name)
             end
@@ -2798,6 +2932,18 @@ local function BuildPath(entry, link)
         end
         if current == #quests then
             now[#now + 1] = L["Then choose %s as your reward."]:format(rewardName)
+        end
+    end
+
+    -- Quête d'introduction : vers quelle quête elle mène, la rendre avant
+    -- de prendre celle-ci, et qui donne cette quête si on la saute.
+    local leadsTo = quest.optional and indexById[quest.leadsTo] and quests[indexById[quest.leadsTo]]
+    if leadsTo then
+        local nextTitle = QuestTitle(leadsTo.id, leadsTo.name)
+        now[#now + 1] = L['It leads to "%s": turn it in before you accept that quest.']:format(nextTitle)
+        if not st.logIndex and leadsTo.starter and not leadsTo.starter.object then
+            now[#now + 1] = L['You can also skip it and accept "%s" from %s.']:format(nextTitle, leadsTo.starter.name)
+            Where(leadsTo.starter.place, leadsTo.starter.name)
         end
     end
     return { now = now, lines = lines, target = target }

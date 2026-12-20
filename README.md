@@ -15,7 +15,7 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 - Minimap icon (LibDBIcon supported) and a LibDataBroker feed for info bars
 - Follows GearQuest's Active list: items you removed in GearQuest are skipped
 - Rings, trinkets and dual-wield weapons: each of the two places gets its own objective
-- Two-handers are compared to main hand + off hand
+- Two-handers are compared to a one-hander + off-hand pair: only the better choice is suggested, and the window says why
 - When the objective is not GearQuest's #1, the window explains why
 - Skips items whose quest chain starts above your level (with QuestieDB, installed with Questie)
 - **Too hard quests**: a reward from a quest outside a dungeon waits until you are 4 levels under the item's level; dungeon quests, done in a group, are always suggested (on by default, can be turned off in the options)
@@ -25,7 +25,7 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 - **Feedback in two clicks**: the speech bubble at the top of the window gives you a link to paste in your browser and a report already written (versions, settings, errors; nothing personal)
 - English and French
 
-Procs and "Use:" effects are not counted in the points. Mana and health per 5 sec are.
+Item stats are read in GearQuest's own catalogue ("GearQuest Forever: Item Stats"), the one GearQuest ranks its lists with: an item is worth the same points in both add-ons. Procs and "Use:" effects are not counted in the points. Mana and health per 5 sec are. If a stat is not counted, the window says so under the item.
 
 ## Options
 
@@ -56,7 +56,7 @@ Everything above is in the options panel; these are only shortcuts.
 
 ## Requirements
 
-[GearQuest Forever](https://www.curseforge.com/wow/addons/gearquest-forever). Not affiliated with GearQuest.
+[GearQuest Forever](https://www.curseforge.com/wow/addons/gearquest-forever), with "GearQuest Forever: Item Stats" turned on in the AddOns list (it comes with GearQuest). Not affiliated with GearQuest.
 
 ### Recommended (optional)
 

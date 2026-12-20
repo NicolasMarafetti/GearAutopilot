@@ -1,5 +1,15 @@
 # Gear Autopilot
 
+## 0.5.9
+
+- **Points now come from GearQuest's own item stats.** Gear Autopilot read the stats the game gives and had to know each stat's name: a stat it did not know counted 0. Staff of the Shade (+37 Shadow spell damage) was worth 1.5 points to a Shadow priest instead of about 37, so the two-hander always lost to a one-hander and an off-hand. Now each item's stats are read in the catalogue GearQuest ranks its lists with: every stat GearQuest counts, Gear Autopilot counts too, and both add-ons give an item the same points (procs aside).
+  - The catalogue is "GearQuest Forever: Item Stats", installed with GearQuest. Keep it on in the AddOns list of the character screen. If it is off, the window says so.
+  - Random suffixes ("of the Owl") of an objective count like in GearQuest: the top of the range. Before, Gear Autopilot took the bottom. For the item you wear, its real roll counts.
+  - An item missing from the catalogue still uses the game's stats. Spell damage of one school (Shadow, Fire, Frost, Nature, Arcane, Holy) and resistances now count there too.
+  - If the game gives a stat Gear Autopilot does not know, the window now says which one, under the item, and points to the speech bubble to tell the author. Before, it only showed in the bug report.
+- **Two-hander or one-hander + off-hand, not both.** For a class that does not wear two weapons, the window could suggest a two-hander and an off-hand at the same time. Now the two-hander is compared to the one-hander and the off-hand together, and only the best choice stays. The GAIN part says why, with the points of each choice.
+- In the GAIN lines, critical strike, hit, dodge and the like show as a percentage ("+1 % Critical strike").
+
 ## 0.5.8
 
 - **Feedback**: a bug, a wrong suggestion, an idea? Click the new speech bubble at the top of the window (next to **Options**), or "Give my feedback or report a bug" in Esc > Options > AddOns > Gear Autopilot. A window opens with:

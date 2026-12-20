@@ -94,6 +94,7 @@ local GQ_FUNCTIONS = {
     { nil, "GetSourceLabel" },
     { nil, "TL" },
     { "Data", "MakeSuffixTargetLink" },
+    { "Data", "EnsureItemStats" },
     { "Data", "EntrySuffixMatchesLink" },
     { "Data", "ShowEntryItemTooltip" },
     { "Data", "SlotLabel" },
@@ -263,6 +264,9 @@ local Suffix = {
     },
     -- Lien fabriqué -> texte du suffixe dans GearQuest.
     byLink = {},
+    -- Lien fabriqué -> nom anglais du suffixe ("of Shadow Wrath"), pour
+    -- trouver ses stats dans le catalogue de GearQuest (voir Catalog).
+    nameByLink = {},
 }
 
 -- Les stats du jeu pour ce lien, complétées par le suffixe si le jeu ne l'a
@@ -303,6 +307,9 @@ local function TargetLink(entry)
     if type(entry.suffixRange) == "string" and entry.suffixRange ~= "" then
         Suffix.byLink[link] = entry.suffixRange
     end
+    if type(entry.suffix) == "string" and entry.suffix ~= "" then
+        Suffix.nameByLink[link] = entry.suffix
+    end
     return link
 end
 
@@ -319,7 +326,8 @@ end
 local scoreCache = {}
 
 -- Le score de Gear Autopilot suit les règles du catalogue de GearQuest
--- (CustomSpec.lua : Fold, StatScore, ScorePiece), avec les poids de ta spé.
+-- (CustomSpec.lua : Fold, StatScore, ScorePiece), avec les poids de ta spé,
+-- et prend les stats dans ce catalogue quand l'objet y est (voir Catalog).
 -- On ne prend plus le score en direct de GearQuest (ScoreItemLinkStats,
 -- testé en 1.4.8) : il ignore le mana et la vie toutes les 5 s, la défense,
 -- l'esquive, la parade et le blocage, et compte le critique et le toucher en
@@ -354,6 +362,12 @@ local API_STAT = {
     SPELL_HEALING_DONE = "heal", SPELL_DAMAGE_DONE = "damageDone",
     SHADOW_SPELL_POWER = "spShadow", FIRE_SPELL_POWER = "spFire", FROST_SPELL_POWER = "spFrost",
     NATURE_SPELL_POWER = "spNature", ARCANE_SPELL_POWER = "spArcane", HOLY_SPELL_POWER = "spHoly",
+    -- Dégâts d'une école ("Augmente les dégâts des sorts d'Ombre de 37").
+    SHADOW_DAMAGE_DONE = "spShadow", FIRE_DAMAGE_DONE = "spFire", FROST_DAMAGE_DONE = "spFrost",
+    NATURE_DAMAGE_DONE = "spNature", ARCANE_DAMAGE_DONE = "spArcane", HOLY_DAMAGE_DONE = "spHoly",
+    -- Résistances sous leur propre nom (le jeu les donne aussi en RESISTANCEn_NAME).
+    SHADOW_RESISTANCE = "resShadow", FIRE_RESISTANCE = "resFire", FROST_RESISTANCE = "resFrost",
+    NATURE_RESISTANCE = "resNature", ARCANE_RESISTANCE = "resArcane", HOLY_RESISTANCE = "resHoly",
     MANA_REGENERATION = "mp5", POWER_REGEN0 = "mp5",
     HEALTH_REGEN = "hp5", HEALTH_REGENERATION = "hp5",
     DAMAGE_PER_SECOND = "dps", ARMOR = "armor",
@@ -367,8 +381,11 @@ local function CatalogKey(apiKey)
     if apiKey == "RESISTANCE0_NAME" then
         return "armor"
     end
-    if apiKey:match("^RESISTANCE%d_NAME$") then
-        return "resist"
+    -- 1 sacré, 2 feu, 3 nature, 4 givre, 5 ombre, 6 arcanes : les clés des
+    -- poids de GearQuest (resShadow...).
+    local school = tonumber(apiKey:match("^RESISTANCE(%d)_NAME$"))
+    if school then
+        return ({ "resHoly", "resFire", "resNature", "resFrost", "resShadow", "resArcane" })[school] or false
     end
     local short = apiKey:gsub("^ITEM_MOD_", ""):gsub("_SHORT$", "")
     local key = API_STAT[short]
@@ -496,55 +513,236 @@ local ARMOR_SLOTS = {
     Hands = true, Waist = true, Legs = true, Feet = true,
 }
 
+---------------------------------------------------------------------------
+-- Catalogue de GearQuest : la ligne de stats de chaque objet de ses listes
+-- (add-on GearQuestForever_ItemStats, chargé à la demande), déjà écrite avec
+-- les clés de ses poids (spShadow = 37, sta = 15...). C'est avec elle que
+-- GearQuest classe ses listes. Lue en premier : toute stat que GearQuest
+-- compte, Gear Autopilot la compte aussi, sans table de correspondance à
+-- tenir à jour. Les stats du jeu (API_STAT) ne servent plus qu'aux objets
+-- absents du catalogue, et aux suffixes des objets portés.
+-- Table plutôt que variables locales : Lua limite le fichier à 200.
+---------------------------------------------------------------------------
+local Catalog = {
+    -- Ce qui n'est pas une stat (CustomSpec.lua SKIP_STAT et DEAD_STAT ;
+    -- spSchool double spShadow, spFire... ; c et id dans les suffixes).
+    SKIP = {
+        spd = true, kind = true, ilvl = true, armorPen = true, resilience = true,
+        spSchool = true, c = true, id = true,
+    },
+    -- Stats en pourcentage dans le catalogue (le jeu les donne en points,
+    -- voir RATING_PER_UNIT).
+    PERCENT = {
+        crit = true, spellCrit = true, hit = true, spellHit = true, haste = true, spellHaste = true,
+        dodge = true, parry = true, blockRating = true, blockPct = true,
+        hitRanged = true, critRanged = true,
+    },
+    -- Nom affiché de chaque clé : le texte du jeu s'il existe, sinon le nôtre.
+    LABEL = {
+        str = { "ITEM_MOD_STRENGTH_SHORT", "Strength" },
+        agi = { "ITEM_MOD_AGILITY_SHORT", "Agility" },
+        sta = { "ITEM_MOD_STAMINA_SHORT", "Stamina" },
+        int = { "ITEM_MOD_INTELLECT_SHORT", "Intellect" },
+        spi = { "ITEM_MOD_SPIRIT_SHORT", "Spirit" },
+        armor = { "ARMOR", "Armor" },
+        dps = { "ITEM_MOD_DAMAGE_PER_SECOND_SHORT", "Damage per second" },
+        ap = { "ITEM_MOD_ATTACK_POWER_SHORT", "Attack power" },
+        rap = { "ITEM_MOD_RANGED_ATTACK_POWER_SHORT", "Ranged attack power" },
+        feralAp = { "ITEM_MOD_FERAL_ATTACK_POWER_SHORT", "Attack power in animal forms" },
+        apVs = { nil, "Attack power against some creatures" },
+        spellPower = { nil, "Spell damage and healing" },
+        sp = { nil, "Spell damage" },
+        damageDone = { nil, "Spell damage" },
+        heal = { nil, "Healing" },
+        sp_from_heal = { nil, "Healing" },
+        spShadow = { nil, "Shadow spell damage" },
+        spFire = { nil, "Fire spell damage" },
+        spFrost = { nil, "Frost spell damage" },
+        spNature = { nil, "Nature spell damage" },
+        spArcane = { nil, "Arcane spell damage" },
+        spHoly = { nil, "Holy spell damage" },
+        spellPen = { nil, "Spell penetration" },
+        mp5 = { nil, "Mana per 5 sec" },
+        hp5 = { nil, "Health per 5 sec" },
+        crit = { nil, "Critical strike" },
+        critRanged = { nil, "Critical strike" },
+        spellCrit = { nil, "Spell critical strike" },
+        hit = { nil, "Hit" },
+        hitRanged = { nil, "Hit" },
+        spellHit = { nil, "Spell hit" },
+        haste = { nil, "Haste" },
+        spellHaste = { nil, "Spell haste" },
+        dodge = { nil, "Dodge" },
+        parry = { nil, "Parry" },
+        blockRating = { nil, "Block" },
+        blockPct = { nil, "Block" },
+        blockValue = { nil, "Block value" },
+        defense = { nil, "Defense" },
+        expertise = { nil, "Expertise" },
+        feralCombat = { nil, "Feral combat skill" },
+        resHoly = { "RESISTANCE1_NAME", "Holy resistance" },
+        resFire = { "RESISTANCE2_NAME", "Fire resistance" },
+        resNature = { "RESISTANCE3_NAME", "Nature resistance" },
+        resFrost = { "RESISTANCE4_NAME", "Frost resistance" },
+        resShadow = { "RESISTANCE5_NAME", "Shadow resistance" },
+        resArcane = { "RESISTANCE6_NAME", "Arcane resistance" },
+    },
+}
+
+-- La ligne du catalogue pour cet objet, ou nil. Le premier appel charge
+-- l'add-on du catalogue (GearQuest le fait aussi pour ses spés perso).
+function Catalog.Row(itemId)
+    local data = _G.GearQuest and _G.GearQuest.Data
+    if type(data) ~= "table" or not itemId then
+        return nil
+    end
+    if data.itemStats == nil then
+        GQCall("Data", "EnsureItemStats")
+    end
+    Catalog.loaded = type(data.itemStats) == "table"
+    local row = Catalog.loaded and data.itemStats[itemId]
+    return type(row) == "table" and row or nil
+end
+
+-- Le suffixe de ce nom pour cet objet, dans le catalogue ("of the Owl" :
+-- int = 11, spi = 11). Comme GearQuest : le haut de la fourchette.
+function Catalog.Roll(itemId, name)
+    local data = _G.GearQuest and _G.GearQuest.Data
+    local rolls = name and type(data) == "table" and type(data.itemRolls) == "table" and data.itemRolls[itemId]
+    if type(rolls) ~= "table" then
+        return nil
+    end
+    for _, roll in ipairs(rolls) do
+        if type(roll) == "table" and roll.n == name then
+            return roll
+        end
+    end
+    return nil
+end
+
+-- Le lien porte un suffixe aléatoire (7e champ après l'objet).
+function Catalog.HasSuffix(link)
+    local id = link:match("item:%-?%d+:%-?%d*:%-?%d*:%-?%d*:%-?%d*:%-?%d*:(%-?%d+)")
+    return id ~= nil and tonumber(id) ~= 0
+end
+
+-- Les stats que le suffixe ajoute, d'après le jeu : celles du lien moins
+-- celles de l'objet de base. Sert aux objets portés (leur vrai tirage).
+function Catalog.SuffixStats(link, itemId)
+    if not getItemStats then
+        return {}
+    end
+    local okFull, full = pcall(getItemStats, link)
+    local okBase, base = pcall(getItemStats, "item:" .. itemId)
+    full = okFull and type(full) == "table" and Suffix.Fill(link, full) or {}
+    base = okBase and type(base) == "table" and base or {}
+    local delta = {}
+    for key, value in pairs(full) do
+        if type(value) == "number" and value ~= (base[key] or 0) then
+            delta[key] = value - (type(base[key]) == "number" and base[key] or 0)
+        end
+    end
+    return delta
+end
+
+-- Le nom affiché d'une ligne de stats (clé du catalogue ou clé du jeu).
+function Catalog.Label(key)
+    local label = Catalog.LABEL[key]
+    local global = label and label[1] and _G[label[1]]
+    if type(global) == "string" and global ~= "" and not global:find("%", 1, true) then
+        return global
+    end
+    if label then
+        return L[label[2]]
+    end
+    local text = _G[key]
+    return type(text) == "string" and text or key
+end
+
 -- Les stats d'un objet en clés du catalogue (pourcentages, points de
--- défense), chacune avec la clé du jeu qui l'a donnée. Une même stat peut
--- revenir sous deux noms (mêlée, distance) : on garde la plus grande.
+-- défense). source : la ligne affichée dans la fenêtre (en général la clé
+-- elle-même ; "spellPower" pour des dégâts et soins égaux).
 -- others : les stats du jeu qui ne comptent pas (inconnues ou sans poids).
 local function CatalogEntries(link)
     local byKey, others = {}, {}
-    local function add(catKey, amount, source, value)
+    -- sum : s'ajoute à ce qui est déjà là (suffixe). Sinon, une même stat
+    -- donnée sous deux noms (mêlée, distance) garde la plus grande.
+    local function add(catKey, amount, source, sum)
         local current = byKey[catKey]
-        if not current or math.abs(amount) > math.abs(current.amount) then
-            byKey[catKey] = { amount = amount, source = source, value = value }
+        if current and sum then
+            current.amount = current.amount + amount
+        elseif not current or math.abs(amount) > math.abs(current.amount) then
+            byKey[catKey] = { amount = amount, source = source }
         end
     end
-    if getItemStats then
-        local ok, stats = pcall(getItemStats, link)
-        if ok then
-            stats = Suffix.Fill(link, stats)
-        end
-        if ok and type(stats) == "table" then
-            for apiKey, value in pairs(stats) do
-                if type(apiKey) == "string" and type(value) == "number" and value ~= 0 then
-                    local key = CatalogKey(apiKey)
-                    if key == "spellPower" then
-                        -- "Dégâts et soins des sorts" : soins et dégâts, comme le catalogue.
-                        add("heal", value, apiKey, value)
-                        add("damageDone", value, apiKey, value)
-                    elseif key then
-                        add(key, value / (RATING_PER_UNIT[key] or 1), apiKey, value)
-                    elseif not apiKey:find("SOCKET", 1, true) then
-                        others[apiKey] = value
-                    end
+    local function addGame(stats, sum)
+        for apiKey, value in pairs(stats) do
+            if type(apiKey) == "string" and type(value) == "number" and value ~= 0 then
+                local key = CatalogKey(apiKey)
+                if key == "spellPower" then
+                    -- "Dégâts et soins des sorts" : soins et dégâts, comme le catalogue.
+                    add("heal", value, "spellPower", sum)
+                    add("damageDone", value, "spellPower", sum)
+                elseif key then
+                    add(key, value / (RATING_PER_UNIT[key] or 1), key, sum)
+                elseif not apiKey:find("SOCKET", 1, true) then
+                    others[apiKey] = (others[apiKey] or 0) + value
                 end
             end
         end
     end
+
+    local itemId = tonumber(link:match("item:(%d+)"))
+    local row = Catalog.Row(itemId)
+    if row then
+        for key, value in pairs(row) do
+            if type(value) == "number" and value ~= 0 and not Catalog.SKIP[key] then
+                add(key, value, key)
+            end
+        end
+        -- Suffixe : celui de l'objectif dans le catalogue, sinon le vrai
+        -- tirage de l'objet porté.
+        local roll = Catalog.Roll(itemId, Suffix.nameByLink[link])
+        if roll then
+            for key, value in pairs(roll) do
+                if type(value) == "number" and value ~= 0 and not Catalog.SKIP[key] then
+                    add(key, value, key, true)
+                end
+            end
+        elseif Catalog.HasSuffix(link) then
+            addGame(Catalog.SuffixStats(link, itemId), true)
+        end
+        if byKey.heal and byKey.damageDone and byKey.heal.amount == byKey.damageDone.amount then
+            byKey.heal.source, byKey.damageDone.source = "spellPower", "spellPower"
+        end
+    elseif getItemStats then
+        local ok, stats = pcall(getItemStats, link)
+        if ok and type(stats) == "table" then
+            addGame(Suffix.Fill(link, stats))
+        end
+    end
+    -- Mana et vie toutes les 5 s (absents du catalogue), armure et blocage :
+    -- lus dans l'info-bulle quand ils manquent.
     for key, amount in pairs(TooltipExtras(link)) do
         if not byKey[key] then
-            byKey[key] = { amount = amount, source = "GA_TOOLTIP_" .. key, value = amount }
+            byKey[key] = { amount = amount, source = key }
         end
     end
     return byKey, others
 end
 
--- CustomSpec.lua Fold : ces stats prennent le poids d'une autre.
-local FOLD_INTO = { spellHit = "hit", spellCrit = "crit", spellHaste = "haste", damageDone = "sp" }
+-- CustomSpec.lua FOLD_INTO et Fold : ces stats prennent le poids d'une autre.
+local FOLD_INTO = {
+    spellHit = "hit", hitRanged = "hit", spellCrit = "crit", critRanged = "crit",
+    spellHaste = "haste", damageDone = "sp",
+}
 
 -- Les points de chaque stat de l'objet, avec les règles du catalogue
 -- (CustomSpec.lua Fold, StatScore, ScorePiece, sans les procs). Leur somme
--- est le score de l'objet. parts[clé du jeu] = { value = valeur du jeu,
--- points = points }. nil si le jeu ne donne aucune stat reconnue.
+-- est le score de l'objet. parts[ligne affichée] = { value = quantité,
+-- points = points } : la ligne est une clé du catalogue ("sta", "spShadow",
+-- "spellPower"), ou la clé du jeu d'une stat qui ne compte pas. nil si
+-- l'objet n'a aucune stat reconnue.
 local function ItemParts(link, slotName, itemId)
     local byKey, others = CatalogEntries(link)
     if not next(byKey) then
@@ -562,12 +760,16 @@ local function ItemParts(link, slotName, itemId)
             multiplier = spec.armorClass[subclass] or 1
         end
     end
-    -- Des soins sans puissance des sorts valent aussi un tiers en puissance.
+    -- Des soins sans puissance des sorts valent aussi un tiers en puissance
+    -- (sp_from_heal). Le catalogue l'écrit parfois lui-même : on garde le
+    -- plus grand des deux, comme Fold.
     local hasSpellPower = byKey.sp ~= nil or byKey.damageDone ~= nil
+    local healToSp = byKey.heal and not hasSpellPower and byKey.heal.amount / 3
 
     local parts = {}
     for key, entry in pairs(byKey) do
         local points = 0
+        local source, value = entry.source, entry.amount
         if key == "dps" then
             local weaponWeight = spec.dps or 0
             if slotName == "Ranged" then
@@ -576,30 +778,42 @@ local function ItemParts(link, slotName, itemId)
             if entry.amount > 0 then
                 points = entry.amount * weaponWeight
                 if spec.speed ~= 0 and slotName ~= "Ranged" and slotName ~= "SecondaryHand" then
-                    local gq = _G.GearQuest
-                    local facts = gq and gq.Data and type(gq.Data.itemStats) == "table" and gq.Data.itemStats[itemId]
-                    local speed = type(facts) == "table" and facts.spd
+                    local facts = Catalog.Row(itemId)
+                    local speed = facts and facts.spd
                     if type(speed) == "number" then
                         points = points + spec.speed * speed
                     end
                 end
             end
         else
-            points = entry.amount * weightOf(FOLD_INTO[key] or key)
-            if key == "heal" and not hasSpellPower then
-                points = points + entry.amount / 3 * weightOf("sp_from_heal")
+            local amount = entry.amount
+            if key == "sp_from_heal" then
+                -- Compté sur la ligne des soins, dont il vient.
+                amount = math.max(amount, healToSp or 0)
+                source = byKey.heal and byKey.heal.source or source
+                value = nil
+            end
+            points = amount * weightOf(FOLD_INTO[key] or key)
+            if key == "heal" and healToSp and not byKey.sp_from_heal then
+                points = points + healToSp * weightOf("sp_from_heal")
             end
             points = points * multiplier
         end
-        local part = parts[entry.source]
+        local part = parts[source]
         if not part then
-            part = { value = entry.value, points = 0 }
-            parts[entry.source] = part
+            part = { points = 0 }
+            parts[source] = part
+        end
+        if part.value == nil then
+            part.value = value
         end
         part.points = part.points + points
     end
     for apiKey, value in pairs(others) do
         parts[apiKey] = { value = value, points = 0 }
+    end
+    for _, part in pairs(parts) do
+        part.value = part.value or 0
     end
     return parts
 end
@@ -1794,6 +2008,67 @@ local function Evaluate()
         end
     end
 
+    -- Deux-mains contre paire (sans deux armes) : la deux-mains remplace les
+    -- deux mains, l'arme à une main et la main gauche se complètent. Chaque
+    -- gain est compté par rapport à ce que tu portes : on compare la
+    -- deux-mains au total de la paire et on ne garde que le meilleur choix,
+    -- avec une ligne qui dit pourquoi.
+    if not dualWield then
+        local twoHand, oneHand, off
+        for _, result in ipairs(results) do
+            if result.slotName == "SecondaryHand" then
+                off = result
+            elseif result.slotName == "MainHand" and IsTwoHand(result.entry.itemId) then
+                if not twoHand or result.gain > twoHand.gain then
+                    twoHand = result
+                end
+            elseif result.slotName == "MainHand" then
+                oneHand = result
+            end
+        end
+        local pair = {}
+        local pairGain = 0
+        for _, result in pairs({ one = oneHand, off = off }) do
+            pair[#pair + 1] = result
+            pairGain = pairGain + result.gain
+        end
+        if twoHand and #pair > 0 then
+            local twoName = ItemName(twoHand.entry, twoHand.targetLink)
+            local drop = {}
+            if twoHand.gain > pairGain then
+                for _, result in ipairs(pair) do
+                    drop[result] = true
+                end
+                if #pair == 2 then
+                    twoHand.handNote = L["Better than %s + %s (+%s pts in all)."]:format(ItemName(oneHand.entry, oneHand.targetLink),
+                        ItemName(off.entry, off.targetLink), FormatNumber(pairGain))
+                else
+                    twoHand.handNote = L["Better than %s (+%s pts) with your other hand as it is."]
+                        :format(ItemName(pair[1].entry, pair[1].targetLink), FormatNumber(pairGain))
+                end
+                T("Deux-mains", twoName, twoHand.gain, "> paire", pairGain)
+            else
+                drop[twoHand] = true
+                for _, result in ipairs(pair) do
+                    if #pair == 2 then
+                        result.handNote = L["Two-hander %s: +%s pts, less than %s + %s (+%s pts in all)."]:format(twoName,
+                            FormatNumber(twoHand.gain), ItemName(oneHand.entry, oneHand.targetLink),
+                            ItemName(off.entry, off.targetLink), FormatNumber(pairGain))
+                    else
+                        result.handNote = L["Two-hander %s: +%s pts, less than this item (+%s pts)."]
+                            :format(twoName, FormatNumber(twoHand.gain), FormatNumber(pairGain))
+                    end
+                end
+                T("Deux-mains", twoName, twoHand.gain, "<= paire", pairGain)
+            end
+            for i = #results, 1, -1 do
+                if drop[results[i]] then
+                    table.remove(results, i)
+                end
+            end
+        end
+    end
+
     table.sort(results, function(a, b)
         return a.gain > b.gain
     end)
@@ -1872,18 +2147,11 @@ local function SkippedLines(result)
     return lines
 end
 
--- Noms affichés des stats lues dans l'info-bulle (pas dans les stats du jeu).
-local TOOLTIP_LABEL = {
-    GA_TOOLTIP_armor = _G.ARMOR or "Armor",
-    GA_TOOLTIP_blockValue = _G.ITEM_MOD_BLOCK_VALUE_SHORT or "Block Value",
-    GA_TOOLTIP_mp5 = _G.ITEM_MOD_MANA_REGENERATION_SHORT or "Mana per 5 sec",
-    GA_TOOLTIP_hp5 = _G.ITEM_MOD_HEALTH_REGEN_SHORT or "Health per 5 sec",
-}
-
 -- Lignes de GAIN : à gauche la stat gagnée ou perdue ("+10 Intellect"), à
 -- droite les points qu'elle rapporte ou coûte. Couleurs lisibles sur le
 -- parchemin. La colonne de droite fait le total du gain (sans les procs).
--- Renvoie nil si une stat n'est pas encore chargée.
+-- Renvoie nil si une stat n'est pas encore chargée. Deuxième retour : les
+-- stats du jeu que Gear Autopilot ne connaît pas (comptées 0), noms affichés.
 local function StatDiffRows(result)
     local slots = {}
     if result.slotName == "MainHand" and #result.baseLinks == 2 then
@@ -1925,12 +2193,19 @@ local function StatDiffRows(result)
     end
 
     local rows = {}
+    local unknown = {}
     for key, row in pairs(diff) do
-        row.isDps = key:find("DAMAGE_PER_SECOND") ~= nil
-        if (row.isDps and math.abs(row.value) >= 0.1) or math.abs(row.value) >= 1 or math.abs(row.points) >= 0.05 then
+        -- Points de dégâts par seconde et pourcentages (critique, toucher...) :
+        -- avec une décimale.
+        row.decimal = key == "dps" or Catalog.PERCENT[key]
+        if (row.decimal and math.abs(row.value) >= 0.1) or math.abs(row.value) >= 1 or math.abs(row.points) >= 0.05 then
             rows[#rows + 1] = row
         end
+        if unknownStats[key] then
+            unknown[#unknown + 1] = Catalog.Label(key)
+        end
     end
+    table.sort(unknown)
     -- Ce qui rapporte le plus en haut, ce qui coûte le plus en bas.
     table.sort(rows, function(a, b)
         if math.abs(a.points - b.points) >= 0.005 then
@@ -1941,13 +2216,10 @@ local function StatDiffRows(result)
 
     local lines = {}
     for _, row in ipairs(rows) do
-        local label = TOOLTIP_LABEL[row.key] or _G[row.key] or row.key
-        local amount = row.isDps and FormatNumber(math.abs(row.value)) or tostring(math.floor(math.abs(row.value) + 0.5))
-        -- Un score de critique, toucher, esquive... : le pourcentage à côté.
-        local catalogKey = API_STAT[(row.key:gsub("^ITEM_MOD_", ""):gsub("_SHORT$", ""))]
-        local perUnit = catalogKey and RATING_PER_UNIT[catalogKey]
-        if perUnit and catalogKey ~= "expertise" then
-            label = label .. " (" .. FormatNumber(math.abs(row.value) / perUnit) .. " %)"
+        local label = Catalog.Label(row.key)
+        local amount = row.decimal and FormatNumber(math.abs(row.value)) or tostring(math.floor(math.abs(row.value) + 0.5))
+        if Catalog.PERCENT[row.key] then
+            amount = amount .. " %"
         end
         local left
         if row.value >= 0 then
@@ -1965,7 +2237,7 @@ local function StatDiffRows(result)
         end
         lines[#lines + 1] = { left = left, right = right }
     end
-    return lines
+    return lines, unknown
 end
 
 -- Le texte "comment l'obtenir" de GearQuest, tel qu'il l'affiche dans son journal.
@@ -3862,8 +4134,12 @@ Render = function()
         gainText = gainText .. "\n" .. L["Rare boss, in the dungeon about 1 time in %d: the gain counts ÷%d (+%s pts once worn)."]
             :format(times, times, FormatNumber(result.rawGain))
     end
+    -- Deux-mains contre arme à une main + main gauche : le choix fait.
+    if result.handNote then
+        gainText = gainText .. "\n" .. result.handNote
+    end
     frame.gainBody:SetText(gainText)
-    local statRows = StatDiffRows(result)
+    local statRows, unknownLabels = StatDiffRows(result)
     local statsLoading = statRows == nil
     if statsLoading then
         statRows = { { left = L["(stats loading)"] } }
@@ -3895,11 +4171,20 @@ Render = function()
         reward.iconBorder:Hide()
     end
 
+    -- Ce que les points ne comptent pas : effet spécial, stats inconnues,
+    -- catalogue de GearQuest absent.
+    local notes = {}
     if type(entry.proc) == "string" and entry.proc ~= "" then
-        frame.note:SetText(L["Special effect not counted in the points:"] .. "\n" .. TL(entry.proc))
-    else
-        frame.note:SetText("")
+        notes[#notes + 1] = L["Special effect not counted in the points:"] .. "\n" .. TL(entry.proc)
     end
+    if unknownLabels and #unknownLabels > 0 then
+        notes[#notes + 1] = L["Stats not counted in the points (unknown to Gear Autopilot): %s. Click the speech bubble at the top of the window to tell the author."]
+            :format(table.concat(unknownLabels, ", "))
+    end
+    if Catalog.loaded == false then
+        notes[#notes + 1] = L["GearQuest's item stats are not loaded: the points come from the game's stats, and some may be missing. Turn on “GearQuest Forever: Item Stats” in the AddOns list of the character screen."]
+    end
+    frame.note:SetText(table.concat(notes, "\n\n"))
 
     local tracked = IsTracked(entry)
     frame.trackBtn:SetText(tracked and L["Tracked"] or L["Track"])
@@ -4479,6 +4764,7 @@ local function ShowStatus()
     if questDBMessage then
         DEFAULT_CHAT_FRAME:AddMessage("  QuestieDB : " .. questDBMessage)
     end
+    Print(Catalog.loaded and L["GearQuest item stats: loaded."] or L["GearQuest item stats: not loaded (the game's stats are used)."])
     if #unknownOrder > 0 then
         Print(L["Stats not counted (unknown to Gear Autopilot): %s"]:format(table.concat(unknownOrder, ", ")))
     end
@@ -4633,6 +4919,7 @@ local function Report()
     if questDBMessage then
         Add("  QuestieDB : " .. questDBMessage)
     end
+    Add(Catalog.loaded and L["GearQuest item stats: loaded."] or L["GearQuest item stats: not loaded (the game's stats are used)."])
     if #unknownOrder > 0 then
         Add(L["Stats not counted (unknown to Gear Autopilot): %s"]:format(table.concat(unknownOrder, ", ")))
     end

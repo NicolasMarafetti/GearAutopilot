@@ -169,6 +169,19 @@ translations.frFR = {
     ["The map can't be opened during combat."] = "La carte ne peut pas s'ouvrir pendant un combat.",
     ["Map: %s"] = "Carte : %s",
 
+    -- Donjon (Dungeon Journal)
+    ["DUNGEON"] = "DONJON",
+    ["Boss: %s"] = "Boss : %s",
+    ["%s entrance, %s"] = "Entrée de %s, %s",
+    ["Location"] = "Lieu",
+    ["Shows the dungeon entrance on the world map, like “Show Location” in Dungeon Journal."] = "Montre l'entrée du donjon sur la carte du monde, comme « Afficher le lieu » dans Dungeon Journal.",
+    ["Journal"] = "Journal",
+    ["Opens Dungeon Journal on the boss that drops this item."] = "Ouvre Dungeon Journal sur le boss qui laisse tomber cet objet.",
+    ["Opens Dungeon Journal on this dungeon."] = "Ouvre Dungeon Journal sur ce donjon.",
+    ["Dungeon Journal doesn't know where this dungeon is."] = "Dungeon Journal ne sait pas où est ce donjon.",
+    ["Dungeon Journal couldn't show this place."] = "Dungeon Journal n'a pas pu montrer ce lieu.",
+    ["Dungeon Journal couldn't open this dungeon."] = "Dungeon Journal n'a pas pu ouvrir ce donjon.",
+
     -- Icône de la minimap
     ["Objective: %s (+%s pts)"] = "Objectif : %s (+%s pts)",
     ["No upgrade right now."] = "Aucune amélioration pour l'instant.",

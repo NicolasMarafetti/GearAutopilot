@@ -21,6 +21,7 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 - **Too hard quests**: a reward from a quest outside a dungeon waits until you are 4 levels under the item's level; dungeon quests, done in a group, are always suggested (on by default, can be turned off in the options)
 - **Professions**: crafted items that bind when picked up, and items that need a profession to be worn ("Requires Engineering (100)"), are only suggested for your professions (the ones this character knows, or the ones you pick)
 - Drop chances of boss loot (with AtlasLoot Forever)
+- **Dungeon part**: for a boss drop or a quest step in a dungeon, the dungeon, its levels, the boss and how to get in, with **Location** (the entrance on the world map, like "Show Location" in Dungeon Journal) and **Journal** (opens Dungeon Journal on the boss) buttons (with Forever Dungeon Journal)
 - **Options panel**: every setting in Esc > Options > AddOns > Gear Autopilot, or with the **Options** button of the window
 - **Feedback in two clicks**: the speech bubble at the top of the window gives you a link to paste in your browser and a report already written (versions, settings, errors; nothing personal)
 - English and French
@@ -66,7 +67,7 @@ Gear Autopilot works without them; they make the quest chain guide more precise 
 |---|---|
 | [Questie](https://www.curseforge.com/wow/addons/questie) (with QuestieDB) | who gives and takes each quest, who drops the items, coordinates, the **Arrow** and **Map** buttons, dungeon entrances; also skips items whose quest chain starts above your level |
 | [TomTom](https://www.curseforge.com/wow/addons/tomtom) | the direction arrow (without it, the Arrow button puts a pin on the game map) |
-| Forever Dungeon Journal | the dungeon level range |
+| Forever Dungeon Journal | the DUNGEON part of the window: levels, boss, how to get in, the **Location** button (the entrance on the world map, with its pin and arrow) and the **Journal** button (opens the boss page); the dungeon entrance for the **Arrow** and **Map** buttons when Questie does not know it |
 | [AtlasLoot Classic Forever](https://www.curseforge.com/wow/addons/atlasloot-forever) (with its Dungeons and Raids module) | boss drop chances, after the boss name and below the description (needs QuestieDB too, to know which creatures drop the item) |
 
 ## Feedback
@@ -84,4 +85,4 @@ Made for WoW: Forever.
 
 Un bug, une idée ? Clique sur la **bulle** en haut de la fenêtre : un lien à coller dans ton navigateur et un rapport déjà écrit.
 
-Seul GearQuest Forever est obligatoire. Add-ons recommandés (optionnels) : Questie (avec QuestieDB) et TomTom pour le guide des suites de quêtes (qui voir, où aller, flèche et carte), Forever Dungeon Journal pour les niveaux des donjons, AtlasLoot Classic Forever pour les chances de drop des boss.
+Seul GearQuest Forever est obligatoire. Add-ons recommandés (optionnels) : Questie (avec QuestieDB) et TomTom pour le guide des suites de quêtes (qui voir, où aller, flèche et carte), Forever Dungeon Journal pour les donjons (niveaux, boss, boutons **Lieu** pour l'entrée sur la carte et **Journal** pour ouvrir la page du boss), AtlasLoot Classic Forever pour les chances de drop des boss.

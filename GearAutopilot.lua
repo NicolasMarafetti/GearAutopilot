@@ -2490,6 +2490,184 @@ local function JournalDungeon(questId)
     return journalIndex[questId]
 end
 
+-- Dungeon Journal (Forever Dungeon Journal) : le donjon d'un objectif, son
+-- entrée sur la carte (la même chose que son bouton « Afficher le lieu ») et
+-- sa page dans le journal. Dans un bloc do ... end : Lua limite le fichier à
+-- 200 variables locales ; seul ns.Journal sert ailleurs.
+do
+local Journal = {}
+ns.Journal = Journal
+
+local function FDJ()
+    local fdj = _G.ForeverDungeonJournal_NS
+    return type(fdj) == "table" and type(fdj.DB) == "table" and fdj or nil
+end
+
+local function Text(fn, value)
+    local text = Safe(fn, value)
+    return type(text) == "string" and text ~= "" and text or value
+end
+
+-- Le nom du donjon dans la langue du jeu.
+function Journal.Name(key)
+    local fdj = FDJ()
+    return fdj and Text(fdj.LocalizeDungeonName, key) or key
+end
+
+-- Le nom du donjon dans le journal, à partir de son nom anglais, de celui
+-- d'une zone ou de son nom traduit. false dans le cache : nom inconnu.
+local keyCache = {}
+
+function Journal.Key(name)
+    local fdj = FDJ()
+    if not fdj or type(name) ~= "string" or name == "" then
+        return nil
+    end
+    if type(fdj.DB[name]) == "table" then
+        return name
+    end
+    if keyCache[name] ~= nil then
+        return keyCache[name] or nil
+    end
+    local key = Safe(fdj.DungeonFromInstanceName, name)
+    if not (type(key) == "string" and type(fdj.DB[key]) == "table") then
+        key = nil
+        local wanted = name:lower():gsub("[%s%p]", "")
+        for k, dungeon in pairs(fdj.DB) do
+            if type(k) == "string" and type(dungeon) == "table" and Journal.Name(k):lower():gsub("[%s%p]", "") == wanted then
+                key = k
+                break
+            end
+        end
+    end
+    keyCache[name] = key or false
+    return key
+end
+
+-- Le donjon d'un objectif : celui de l'étape en cours si elle s'y fait,
+-- sinon celui où le journal place l'objet (boss ou quête). nil si le journal
+-- n'est pas là ou ne connaît pas l'objet.
+function Journal.ForEntry(entry, stepDungeon)
+    local fdj = FDJ()
+    if not fdj then
+        return nil
+    end
+    local itemId = entry and tonumber(entry.itemId)
+    local shared = itemId and type(fdj.SHARED_LOOT_IDS) == "table" and fdj.SHARED_LOOT_IDS[itemId]
+    local source = itemId and not shared and Safe(fdj.GetItemSource, itemId)
+    if type(source) ~= "table" or type(fdj.DB[source.dungeonName]) ~= "table" then
+        source = nil
+    end
+    local key = stepDungeon and (Journal.Key(stepDungeon.journal) or Journal.Key(stepDungeon.name))
+    if not key and source then
+        key = source.dungeonName
+    end
+    if not key then
+        return nil
+    end
+    local info = { key = key }
+    if source and source.dungeonName == key then
+        info.itemId = itemId
+        if source.mode == "bosses" and not source.trash and type(source.bossName) == "string" then
+            info.boss = Text(fdj.LocalizeBossName, source.bossName)
+        end
+    end
+    return info
+end
+
+-- L'entrée du donjon notée par le journal : carte, x et y (de 0 à 1).
+function Journal.Entrance(key)
+    local fdj = FDJ()
+    local dungeon = fdj and fdj.DB[key]
+    local entrance = type(dungeon) == "table" and dungeon.entrance
+    if type(entrance) == "table" and type(entrance.mapID) == "number"
+        and type(entrance.x) == "number" and type(entrance.y) == "number" then
+        return entrance
+    end
+    return nil
+end
+
+-- Le texte de la section DONJON : nom, niveaux, boss, accès.
+function Journal.Lines(info)
+    local fdj = FDJ()
+    local dungeon = fdj and fdj.DB[info.key]
+    if type(dungeon) ~= "table" then
+        return {}
+    end
+    local name = Journal.Name(info.key)
+    local level = dungeon.level
+    if (type(level) == "string" and level ~= "") or type(level) == "number" then
+        name = name .. " (" .. tostring(level) .. ")"
+    end
+    local lines = { name }
+    if info.boss then
+        lines[#lines + 1] = L["Boss: %s"]:format(info.boss)
+    end
+    local entrance = Journal.Entrance(info.key)
+    if entrance and type(entrance.detail) == "string" and entrance.detail ~= "" then
+        lines[#lines + 1] = Text(fdj.LocalizeFreeText, entrance.detail)
+    end
+    return lines
+end
+
+-- Une cible pour la flèche et la carte de Gear Autopilot : l'entrée du
+-- donjon, quand Questie ne la connaît pas.
+function Journal.ArrowTarget(key, title)
+    local entrance = Journal.Entrance(key)
+    if not entrance then
+        return nil
+    end
+    local where = Journal.Name(key)
+    local mapInfo = C_Map and Safe(C_Map.GetMapInfo, entrance.mapID)
+    if type(mapInfo) == "table" and type(mapInfo.name) == "string" and mapInfo.name ~= "" then
+        where = L["%s entrance, %s"]:format(where, mapInfo.name)
+    end
+    return { uiMapId = entrance.mapID, x = entrance.x * 100, y = entrance.y * 100, title = title, where = where }
+end
+
+-- Le bouton « Afficher le lieu » du journal : la carte du monde s'ouvre sur
+-- l'entrée, avec son repère et sa flèche.
+function Journal.ShowLocation(key)
+    local fdj = FDJ()
+    local entrance = Journal.Entrance(key)
+    local markers = fdj and fdj.MapMarkers
+    if not (entrance and type(markers) == "table" and type(markers.ShowRecordedLocationOnMap) == "function") then
+        Print(L["Dungeon Journal doesn't know where this dungeon is."])
+        return
+    end
+    local ok = pcall(markers.ShowRecordedLocationOnMap, entrance, Journal.Name(key))
+    if not ok then
+        Print(L["Dungeon Journal couldn't show this place."])
+    end
+end
+
+-- Ouvre le journal sur le boss qui laisse tomber l'objet (ou la quête qui
+-- le donne), sinon sur la page du donjon.
+function Journal.Open(info)
+    local fdj = FDJ()
+    if not (fdj and info) then
+        return
+    end
+    if info.itemId and Safe(fdj.OpenItemSource, info.itemId) then
+        return
+    end
+    local frame = _G.ForeverDungeonJournalFrame
+    if type(frame) == "table" and type(fdj.OpenSearchResult) == "function" then
+        if not frame:IsShown() then
+            if type(fdj.ToggleJournal) == "function" then
+                pcall(fdj.ToggleJournal)
+            else
+                frame:Show()
+            end
+        end
+        if pcall(fdj.OpenSearchResult, { dungeonName = info.key }) then
+            return
+        end
+    end
+    Print(L["Dungeon Journal couldn't open this dungeon."])
+end
+end
+
 local function NpcName(id)
     local name = DBGet("Npc", id, "name")
     return type(name) == "string" and name ~= "" and name or nil
@@ -2828,6 +3006,7 @@ local function ObjectiveInfo(questId)
         info.dungeon = {
             name = (dungeonArea and AreaName(dungeonArea)) or (journal and journal.name),
             level = journal and journal.level,
+            journal = journal and journal.name,
         }
     end
     return info
@@ -3132,7 +3311,7 @@ local function BuildPath(entry, link)
     AddLine(L["Choose"], rewardName, nil, lastState.done and "done" or "todo")
 
     -- Ce qu'il faut faire maintenant.
-    local now, target = {}, nil
+    local now, target, stepDungeon = {}, nil, nil
     if not current then
         now[#now + 1] = L["Quest chain done."]
         return { now = now, lines = lines }
@@ -3193,7 +3372,18 @@ local function BuildPath(entry, link)
             or (objective.targetNames and objective.targetNames[1])
             or (objective.objectNames and objective.objectNames[1])
             or (objective.dungeon and objective.dungeon.name) or title
+        local before = #now
         Where(objective.place, label)
+        stepDungeon = objective.dungeon
+        -- Donjon dont Questie ne connaît pas l'entrée : celle de Dungeon
+        -- Journal remplace la ligne "Où" sans coordonnées.
+        if not target and stepDungeon then
+            local key = ns.Journal.Key(stepDungeon.journal) or ns.Journal.Key(stepDungeon.name)
+            target = key and ns.Journal.ArrowTarget(key, label)
+            if target then
+                now[before + 1] = L["Where: %s"]:format(target.where)
+            end
+        end
     else
         -- Prête à être rendue.
         if quest.finisher then
@@ -3218,7 +3408,7 @@ local function BuildPath(entry, link)
             Where(leadsTo.starter.place, leadsTo.starter.name)
         end
     end
-    return { now = now, lines = lines, target = target }
+    return { now = now, lines = lines, target = target, dungeon = stepDungeon }
 end
 
 -- Repère sur le lieu d'une étape : un point TomTom s'il est là (avec la
@@ -3890,6 +4080,53 @@ local function BuildUI()
     frame.descBody:SetPoint("TOPLEFT", frame.descHeader, "BOTTOMLEFT", 0, -6)
     frame.descBody:SetWidth(textWidth)
 
+    -- Donjon (Dungeon Journal) : le lieu sur la carte et la page du journal.
+    frame.dungeonHeader = CreateHeader(child, L["DUNGEON"])
+    frame.dungeonHeader:SetPoint("TOPLEFT", frame.descBody, "BOTTOMLEFT", 0, -14)
+    frame.dungeonBody = CreateBody(child)
+    frame.dungeonBody:SetPoint("TOPLEFT", frame.dungeonHeader, "BOTTOMLEFT", 0, -6)
+    frame.dungeonBody:SetWidth(textWidth)
+
+    frame.journalBtn = CreateFrame("Button", "GearAutopilotJournalButton", child, "UIPanelButtonTemplate")
+    frame.journalBtn:SetSize(76, 20)
+    frame.journalBtn:SetPoint("LEFT", frame.dungeonHeader, "LEFT", textWidth - 76, 0)
+    frame.journalBtn:SetText(L["Journal"])
+    frame.journalBtn:SetScript("OnClick", function(self)
+        ns.Journal.Open(self.info)
+    end)
+    frame.journalBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(L["Journal"])
+        if self.info and self.info.boss then
+            GameTooltip:AddLine(L["Opens Dungeon Journal on the boss that drops this item."], 1, 1, 1, true)
+        else
+            GameTooltip:AddLine(L["Opens Dungeon Journal on this dungeon."], 1, 1, 1, true)
+        end
+        GameTooltip:Show()
+    end)
+    frame.journalBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
+    frame.placeBtn = CreateFrame("Button", "GearAutopilotPlaceButton", child, "UIPanelButtonTemplate")
+    frame.placeBtn:SetSize(76, 20)
+    frame.placeBtn:SetPoint("RIGHT", frame.journalBtn, "LEFT", -4, 0)
+    frame.placeBtn:SetText(L["Location"])
+    frame.placeBtn:SetScript("OnClick", function(self)
+        if self.info then
+            ns.Journal.ShowLocation(self.info.key)
+        end
+    end)
+    frame.placeBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(L["Location"])
+        GameTooltip:AddLine(L["Shows the dungeon entrance on the world map, like “Show Location” in Dungeon Journal."], 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    frame.placeBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
     frame.rewardHeader = CreateHeader(child, L["REWARD"])
     frame.rewardHeader:SetPoint("TOPLEFT", frame.descBody, "BOTTOMLEFT", 0, -14)
     frame.reward = CreateRewardButton(child)
@@ -3974,7 +4211,7 @@ local function SetDetailShown(frame, shown)
     if not shown then
         frame.whyHeader:Hide()
         frame.whyBody:Hide()
-        for _, key in ipairs({ "nowHeader", "nowBody", "arrowBtn", "mapBtn", "pathHeader", "pathBody" }) do
+        for _, key in ipairs({ "nowHeader", "nowBody", "arrowBtn", "mapBtn", "pathHeader", "pathBody", "dungeonHeader", "dungeonBody", "placeBtn", "journalBtn" }) do
             frame[key]:Hide()
         end
     end
@@ -4154,6 +4391,17 @@ Render = function()
         description = description ~= "" and (description .. "\n" .. dropLine) or dropLine
     end
     frame.descBody:SetText(description)
+
+    -- Donjon connu de Dungeon Journal : section DONJON avant la récompense.
+    local journal = ns.Journal.ForEntry(entry, path and path.dungeon)
+    for _, key in ipairs({ "dungeonHeader", "dungeonBody", "journalBtn" }) do
+        frame[key]:SetShown(journal ~= nil)
+    end
+    frame.placeBtn:SetShown(journal ~= nil and ns.Journal.Entrance(journal.key) ~= nil)
+    frame.placeBtn.info, frame.journalBtn.info = journal, journal
+    frame.dungeonBody:SetText(journal and table.concat(ns.Journal.Lines(journal), "\n") or "")
+    frame.rewardHeader:ClearAllPoints()
+    frame.rewardHeader:SetPoint("TOPLEFT", journal and frame.dungeonBody or frame.descBody, "BOTTOMLEFT", 0, -14)
 
     -- Récompense : icône + nom, bordure à la couleur de la qualité.
     local reward = frame.reward

@@ -1,5 +1,13 @@
 # Gear Autopilot
 
+## 0.6.0
+
+- **Dungeon part in the window, with Dungeon Journal.** When your objective drops from a boss in a dungeon or a raid, or the current quest step is done in one, a new DUNGEON part shows below the description: the dungeon and its levels, the boss that drops the item, and how to get in ("Dungeon entrance north of Pyrewood Village"). It has two buttons:
+  - **Location**: the world map opens on the dungeon entrance, with Dungeon Journal's pin and arrow. The same as "Show Location" in Dungeon Journal.
+  - **Journal**: Dungeon Journal opens on the boss that drops the item (or on the quest that gives it, or on the dungeon page).
+  - Needs Forever Dungeon Journal. Without it, the part does not show.
+- The **Arrow** and **Map** buttons of a quest step done in a dungeon now also work when Questie does not know the dungeon entrance (the new Forever dungeons): they use the entrance from Dungeon Journal.
+
 ## 0.5.9
 
 - **Points now come from GearQuest's own item stats.** Gear Autopilot read the stats the game gives and had to know each stat's name: a stat it did not know counted 0. Staff of the Shade (+37 Shadow spell damage) was worth 1.5 points to a Shadow priest instead of about 37, so the two-hander always lost to a one-hander and an off-hand. Now each item's stats are read in the catalogue GearQuest ranks its lists with: every stat GearQuest counts, Gear Autopilot counts too, and both add-ons give an item the same points (procs aside).

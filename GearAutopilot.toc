@@ -3,7 +3,7 @@
 ## Notes: Shows your best next gear upgrade among GearQuest Forever's #1 picks, ranked by real stat gain.
 ## Notes-frFR: Parmi les #1 de GearQuest Forever, indique l'objet qui rapporte le plus de points.
 ## Author: AgouhaForever
-## Version: 0.5.9
+## Version: 0.6.0
 ## IconTexture: Interface\AddOns\GearAutopilot\Logo
 ## Dependencies: GearQuestForever
 ## OptionalDeps: LibStub, LibDataBroker-1.1, LibDBIcon-1.0, QuestieDB, Questie, TomTom, ForeverDungeonJournal, AtlasLootClassic

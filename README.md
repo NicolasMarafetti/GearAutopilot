@@ -2,7 +2,7 @@
 
 **Your next upgrade, already picked.**
 
-GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one step further: it compares each slot's #1 pick with what you are wearing, works out the real gain in points (item stats × your spec's stat weights in GearQuest, with the same rules as GearQuest's ranking), and shows the one upgrade worth the most.
+GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one step further: it compares GearQuest's top picks with what you are wearing, works out the real gain in points (item stats × your spec's stat weights in GearQuest), and shows the one upgrade worth the most.
 
 ## Features
 
@@ -16,6 +16,7 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 - Follows GearQuest's Active list: items you removed in GearQuest are skipped
 - Rings, trinkets and dual-wield weapons: each of the two places gets its own objective
 - Two-handers are compared to a one-hander + off-hand pair: only the better choice is suggested, and the window says why
+- **Armor**: the first 10 items GearQuest offers for the slot are compared by points, and the best one is suggested. Stats are worth the same on cloth, leather, mail and plate (GearQuest counts lighter armor for less)
 - When the objective is not GearQuest's #1, the window explains why
 - Skips items whose quest chain starts above your level (with QuestieDB, installed with Questie)
 - **Too hard quests**: a reward from a quest outside a dungeon waits until you are 4 levels under the item's level; dungeon quests, done in a group, are suggested earlier, unless their chain still has quests to do outside (on by default, can be turned off in the options)
@@ -26,7 +27,7 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 - **Feedback in two clicks**: the speech bubble at the top of the window gives you a link to paste in your browser and a report already written (versions, settings, errors; nothing personal)
 - English and French
 
-Item stats are read in GearQuest's own catalogue ("GearQuest Forever: Item Stats"), the one GearQuest ranks its lists with: an item is worth the same points in both add-ons. Procs and "Use:" effects are not counted in the points. Mana and health per 5 sec are. If a stat is not counted, the window says so under the item.
+Item stats are read in GearQuest's own catalogue ("GearQuest Forever: Item Stats"), the one GearQuest ranks its lists with. The points can differ from GearQuest's for armor: GearQuest counts lighter armor for less, Gear Autopilot does not. Procs and "Use:" effects are not counted in the points. Mana and health per 5 sec are. If a stat is not counted, the window says so under the item.
 
 ## Options
 
@@ -81,7 +82,7 @@ Made for WoW: Forever.
 
 ---
 
-**Français** : Gear Autopilot compare le #1 de GearQuest Forever pour chaque emplacement à ce que tu portes, calcule le vrai gain en points et t'indique l'amélioration qui rapporte le plus. L'interface est en français quand GearQuest (ou le jeu) est en français.
+**Français** : Gear Autopilot compare les premiers objets de GearQuest Forever à ce que tu portes, calcule le vrai gain en points et t'indique l'amélioration qui rapporte le plus. L'interface est en français quand GearQuest (ou le jeu) est en français.
 
 Un bug, une idée ? Clique sur la **bulle** en haut de la fenêtre : un lien à coller dans ton navigateur et un rapport déjà écrit.
 

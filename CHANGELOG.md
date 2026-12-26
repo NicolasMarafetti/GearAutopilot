@@ -1,5 +1,11 @@
 # Gear Autopilot
 
+## 0.7.1
+
+- **Armor type no longer changes the points.** GearQuest counts the stats of lighter armor for less (cloth × 0.18 and mail × 0.55 for a Protection paladin), and Gear Autopilot did the same: Mastrogonde's Sinister Gown (cloth) against Splintsteel Armor (mail) could show "+5 Spirit" and "-0.2 pts". Now a stat is worth the same on cloth, leather, mail and plate. The armor value itself still counts, with its own weight. Points can therefore differ from GearQuest's.
+- **Armor: the best of GearQuest's first items is suggested, not always its #1.** For head, shoulders, chest, wrists, hands, waist, legs and feet, the first 10 items GearQuest offers are compared by points, without the armor type, and the best one becomes the objective. Items GearQuest ranks below the one you wear count too, even with "hide lower ranks" on. Your other GearQuest filters and the items you removed are respected.
+  - When the objective is not GearQuest's #1, the window says why for each item ranked above it.
+
 ## 0.7.0
 
 - **Dungeon quest chains with quests outside now wait for the recommended level.** Engraved Band ends in Blackmaw Hold, but its chain starts with level 53-55 quests in Azshara: it was suggested at level 49. It now waits for the level GearQuest recommends (58), like any quest outside a dungeon.

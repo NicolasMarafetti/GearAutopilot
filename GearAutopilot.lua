@@ -1,5 +1,5 @@
 -- Gear Autopilot
--- Prend le #1 de GearQuest Forever pour chaque emplacement, calcule le vrai
+-- Prend les premiers objets de GearQuest Forever par emplacement, calcule le vrai
 -- gain en points (stats x poids de la spé, via GearQuest) par rapport à
 -- l'objet porté, et affiche dans une fenêtre au style GearQuest l'objet qui
 -- rapporte le plus.
@@ -113,12 +113,17 @@ local GQ_FUNCTIONS = {
     { "Log", "CraftBindsOnPickup" },
     { "Log", "ReadProfessionRanks" },
     { "Equip", "IsItemDataCached" },
-    { "Equip", "GetItemArmorSubclass" },
     { "Log", "FilteredWeaponEntries" },
     { "Log", "UnfilteredWeaponList" },
     { "Log", "WeaponShownInHunt" },
     { "Log", "HeldOffHandEntries" },
     { "Log", "GetActiveSlotListEntries" },
+    { "Log", "GetSlotRankList" },
+    { "Log", "ShouldHideFromActiveList" },
+    { "Log", "EntrySourceAllowed" },
+    { "Log", "EntryMatchesPlayStyle" },
+    { "Log", "ArmorPassesFilter" },
+    { "Log", "StatPassesFilter" },
     { "Log", "IsHuntRemoved" },
     { "Log", "RemoveHunt" },
     { "Log", "TrackHunt" },
@@ -480,7 +485,7 @@ local function SpecWeights()
     local gq = _G.GearQuest
     local classFile = GQCall(nil, "GetEffectiveClass")
     local specId = GQCall(nil, "GetEffectiveSpec")
-    local result = { weights = {}, dps = 0, dpsRanged = 0, speed = 0, armorClass = nil }
+    local result = { weights = {}, dps = 0, dpsRanged = 0, speed = 0 }
     if gq and classFile and specId then
         local custom = gq.Custom and GQCall("Custom", "Get", classFile, specId)
         if type(custom) == "table" and type(gq.Custom.Weights) == "function" then
@@ -491,7 +496,6 @@ local function SpecWeights()
             elseif not ok then
                 NoteError("GearQuest.Custom:Weights", weights)
             end
-            specId = custom.base or specId
         else
             local classTable = type(gq.ScoringWeights) == "table" and gq.ScoringWeights[classFile]
             local row = type(classTable) == "table" and classTable[specId]
@@ -502,19 +506,10 @@ local function SpecWeights()
                 result.speed = row.speedWeight or 0
             end
         end
-        local armorTables = type(gq.StatWeightsArmorClass) == "table" and gq.StatWeightsArmorClass[classFile]
-        if type(armorTables) == "table" then
-            result.armorClass = armorTables[specId] or armorTables.default
-        end
     end
     weightsCache = result
     return result
 end
-
-local ARMOR_SLOTS = {
-    Head = true, Shoulder = true, Chest = true, Wrist = true,
-    Hands = true, Waist = true, Legs = true, Feet = true,
-}
 
 ---------------------------------------------------------------------------
 -- Catalogue de GearQuest : la ligne de stats de chaque objet de ses listes
@@ -746,6 +741,8 @@ local FOLD_INTO = {
 -- points = points } : la ligne est une clé du catalogue ("sta", "spShadow",
 -- "spellPower"), ou la clé du jeu d'une stat qui ne compte pas. nil si
 -- l'objet n'a aucune stat reconnue.
+-- Pas de coefficient de type d'armure, contrairement à GearQuest (qui compte
+-- moins le tissu que les mailles...) : une stat vaut pareil sur tout objet.
 local function ItemParts(link, slotName, itemId)
     local byKey, others = CatalogEntries(link)
     if not next(byKey) then
@@ -755,13 +752,6 @@ local function ItemParts(link, slotName, itemId)
     local function weightOf(key)
         local weight = spec.weights[key]
         return type(weight) == "number" and weight or 0
-    end
-    local multiplier = 1
-    if ARMOR_SLOTS[slotName] and spec.armorClass then
-        local subclass = GQCall("Equip", "GetItemArmorSubclass", itemId)
-        if subclass then
-            multiplier = spec.armorClass[subclass] or 1
-        end
     end
     -- Des soins sans puissance des sorts valent aussi un tiers en puissance
     -- (sp_from_heal). Le catalogue l'écrit parfois lui-même : on garde le
@@ -800,7 +790,6 @@ local function ItemParts(link, slotName, itemId)
             if key == "heal" and healToSp and not byKey.sp_from_heal then
                 points = points + healToSp * weightOf("sp_from_heal")
             end
-            points = points * multiplier
         end
         local part = parts[source]
         if not part then
@@ -975,6 +964,43 @@ end
 
 local function IsRemoved(entry)
     return GQCall("Log", "IsHuntRemoved", entry) == true
+end
+
+-- Les pièces d'armure. GearQuest y compte moins les stats des armures
+-- légères, Gear Autopilot non (voir ItemParts) : on ne prend donc pas son
+-- premier objet, on compare les ARMOR_DEPTH premiers avec nos points.
+ns.ARMOR_SLOTS = {
+    Head = true, Shoulder = true, Chest = true, Wrist = true,
+    Hands = true, Waist = true, Legs = true, Feet = true,
+}
+ns.ARMOR_DEPTH = 10
+
+-- La liste complète de GearQuest pour une pièce d'armure, dans son ordre. Pas
+-- la liste "Active" : avec "cacher les rangs inférieurs", elle s'arrête à
+-- l'objet porté. Les objets suivis qui n'y sont pas viennent à la fin.
+function ns.ArmorEntries(slotName)
+    local entries, seen = {}, {}
+    local ranked = GQCall("Log", "GetSlotRankList", slotName)
+    for _, list in ipairs({ type(ranked) == "table" and ranked or {}, SlotEntries(slotName) }) do
+        for _, entry in ipairs(list) do
+            local key = entry.id or entry
+            if not seen[key] then
+                seen[key] = true
+                entries[#entries + 1] = entry
+            end
+        end
+    end
+    return entries
+end
+
+-- Caché par les filtres du joueur dans GearQuest, ou déjà obtenu : les mêmes
+-- tests que sa liste "Active", sauf "cacher les rangs inférieurs".
+function ns.HiddenInGearQuest(entry, slotName)
+    return GQCall("Log", "ShouldHideFromActiveList", entry, slotName) == true
+        or GQCall("Log", "EntrySourceAllowed", entry) == false
+        or GQCall("Log", "EntryMatchesPlayStyle", entry) == false
+        or GQCall("Log", "ArmorPassesFilter", entry, slotName) == false
+        or GQCall("Log", "StatPassesFilter", entry) == false
 end
 
 ---------------------------------------------------------------------------
@@ -1885,15 +1911,27 @@ local function Evaluate()
             -- compte pour un dixième), on regarde aussi les suivants, jusqu'au
             -- premier qui ne vient pas d'un boss rare, et on garde celui qui
             -- rapporte le plus.
+            -- Pièces d'armure : on compare les premiers objets de sa liste
+            -- complète, même sous celui que tu portes (ns.ArmorEntries).
+            local armor = ns.ARMOR_SLOTS[slotName]
             local picks = {}
             local skipped = {}
             local hand = slotName == "MainHand" or slotName == "SecondaryHand"
-            local entries = SlotEntries(slotName)
+            local entries = armor and ns.ArmorEntries(slotName) or SlotEntries(slotName)
             if hand then
                 T(slotName .. " : liste \"Active\" de GearQuest,", #entries, "objets")
             end
             for rank, entry in ipairs(entries) do
-                if entry.itemId then
+                if armor and #picks >= ns.ARMOR_DEPTH then
+                    break
+                end
+                if not entry.itemId then
+                    -- rien
+                elseif armor and IsWorn(entry, invSlots) then
+                    skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "worn" }
+                elseif armor and not IsRemoved(entry) and ns.HiddenInGearQuest(entry, slotName) then
+                    -- Caché par tes filtres GearQuest, ou déjà obtenu.
+                else
                     local chainLevel, chainQuest = ChainTooHigh(entry)
                     local craftProf = not chainLevel and Prof.ForeignBoPCraft(entry, Prof.current)
                     local wearProf = not chainLevel and not craftProf
@@ -1917,7 +1955,7 @@ local function Evaluate()
                             break
                         end
                         picks[#picks + 1] = { entry = entry, rank = rank }
-                        if ns.RareBossOdds(entry) >= 1 or #picks >= MULTI_PLACE_DEPTH then
+                        if not armor and (ns.RareBossOdds(entry) >= 1 or #picks >= MULTI_PLACE_DEPTH) then
                             break
                         end
                         if hand then
@@ -1944,7 +1982,17 @@ local function Evaluate()
                     TS(targetLink, slotName)
                 end
                 if targetScore <= 0 and not IsCached(entry.itemId) then
-                    pending, waiting = true, true
+                    pending = true
+                    if armor then
+                        -- Un objet lent à charger ne bloque pas les autres. GearQuest
+                        -- n'a peut-être jamais affiché celui-ci : on le demande.
+                        if C_Item and C_Item.RequestLoadItemDataByID then
+                            pcall(C_Item.RequestLoadItemDataByID, entry.itemId)
+                        end
+                        skipped[#skipped + 1] = { rank = pick.rank, entry = entry, reason = "loading" }
+                    else
+                        waiting = true
+                    end
                 else
                     local baseScore, baseLinks = 0, {}
                     if slotName == "MainHand" and IsTwoHand(entry.itemId) then
@@ -1984,10 +2032,13 @@ local function Evaluate()
                     end
                 end
                 for _, pick in ipairs(picks) do
-                    if pick.rank < best.rank then
+                    if pick.rank < best.rank and pick.rawGain then
                         if pick.rawGain <= 0.05 then
                             shown[#shown + 1] = { rank = pick.rank, entry = pick.entry, reason = "noGain",
                                 a = pick.rawGain + pick.baseScore, b = pick.baseScore }
+                        elseif ns.RareBossOdds(pick.entry) >= 1 then
+                            shown[#shown + 1] = { rank = pick.rank, entry = pick.entry, reason = "lessGain",
+                                a = pick.gain, b = best.gain }
                         else
                             shown[#shown + 1] = { rank = pick.rank, entry = pick.entry, reason = "rareBoss",
                                 a = pick.gain, b = best.gain }
@@ -2135,6 +2186,9 @@ local function SkippedLines(result)
         elseif n.reason == "rareBoss" then
             text = L["#%d %s: rare boss, its gain counts ÷%d: +%s pts, less than this item (+%s pts)."]
                 :format(n.rank, name, math.floor(1 / ns.RareBossOdds(n.entry) + 0.5), FormatNumber(n.a), FormatNumber(n.b))
+        elseif n.reason == "lessGain" then
+            text = L["#%d %s: +%s pts, less than this item (+%s pts)."]
+                :format(n.rank, name, FormatNumber(n.a), FormatNumber(n.b))
         elseif n.reason == "noGain" then
             text = L["#%d %s: %s pts, no better than what you wear (%s pts)."]
                 :format(n.rank, name, FormatNumber(n.a), FormatNumber(n.b))
@@ -2198,8 +2252,8 @@ local function StatDiffRows(result, inTooltip)
             end
             row.value = row.value + sign * part.value
             row.points = row.points + sign * part.points
-            -- Points par unité. Pas les mêmes sur les deux objets (type
-            -- d'armure, vitesse de l'arme...) : pas de poids unique à montrer.
+            -- Points par unité. Pas les mêmes sur les deux objets (vitesse de
+            -- l'arme...) : pas de poids unique à montrer.
             local unit = part.value ~= 0 and part.points / part.value or 0
             if row.unit and math.abs(row.unit - unit) > 0.0005 then
                 row.mixed = true
@@ -4534,7 +4588,7 @@ Render = function()
         else
             frame.navText:SetText(L["No objective"])
             frame.title:SetText(L["ALL UP TO DATE"])
-            frame.empty:SetText(L["You already wear GearQuest's #1 everywhere, or no #1 beats your current gear."])
+            frame.empty:SetText(L["None of GearQuest's top items beats your current gear."])
         end
         FitChildHeight(frame, frame.empty)
         return
@@ -5730,7 +5784,7 @@ local function BuildOptionsPanel()
     intro:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     intro:SetWidth(590)
     intro:SetJustifyH("LEFT")
-    intro:SetText(L["Shows your best next upgrade among GearQuest Forever's #1 picks, ranked by real stat gain."])
+    intro:SetText(L["Shows your best next upgrade among GearQuest Forever's top picks, ranked by real stat gain."])
 
     local function Add(box)
         panel.boxes[#panel.boxes + 1] = box

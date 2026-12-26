@@ -1,5 +1,17 @@
 # Gear Autopilot
 
+## 0.7.0
+
+- **Dungeon quest chains with quests outside now wait for the recommended level.** Engraved Band ends in Blackmaw Hold, but its chain starts with level 53-55 quests in Azshara: it was suggested at level 49. It now waits for the level GearQuest recommends (58), like any quest outside a dungeon.
+  - Once the outside quests are done, the item is suggested again. Optional quests and quests where you only talk to someone don't count. Needs QuestieDB (installed with Questie).
+  - To see these items anyway, untick "Hide too hard quests outside dungeons" in Esc > Options > AddOns > Gear Autopilot.
+- **Quest chains show the reputation you need.** When a quest is only offered from a certain reputation, the chain has a new step before "Take", and DO THIS NOW tells you the rank to reach, your current rank and the points to go. It updates as you gain reputation.
+  - "Report to Rageroar" (Engraved Band, Azshara) needs Neutral with Timbermaw Hold. The window also names the repeatable quest that gives this reputation: "Legashi Horns", from Ekkal.
+  - For other quests, the requirement comes from QuestieDB (installed with Questie), when it knows it.
+- **Item tooltips show how the gain is calculated.** Hover an item: under the points gained or lost, you now see the points of this item, the points of what you wear in its place, then each stat gained or lost with its weight for your spec ("+10 Intellect × 0.32", "+3.2 pts").
+  - To keep only the total, untick "Show how the gain is calculated" in Esc > Options > AddOns > Gear Autopilot.
+- An item worth 0 points for your spec now shows the points you would lose. Before, its tooltip showed nothing.
+
 ## 0.6.0
 
 - **Dungeon part in the window, with Dungeon Journal.** When your objective drops from a boss in a dungeon or a raid, or the current quest step is done in one, a new DUNGEON part shows below the description: the dungeon and its levels, the boss that drops the item, and how to get in ("Dungeon entrance north of Pyrewood Village"). It has two buttons:

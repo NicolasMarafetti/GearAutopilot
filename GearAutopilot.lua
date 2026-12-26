@@ -71,6 +71,9 @@ local function DB()
     if db.tooltip == nil then
         db.tooltip = true
     end
+    if db.tooltipDetail == nil then
+        db.tooltipDetail = true
+    end
     if db.hideHardQuests == nil then
         db.hideHardQuests = true
     end
@@ -1413,8 +1416,9 @@ end
 -- Option "Cacher les quêtes hors donjon trop dures" (activée par défaut) :
 -- une récompense de quête est cachée jusqu'au niveau de l'objet moins 4,
 -- comme le fait "Manageable Quests" de GearQuest, sauf si la quête se fait
--- dans un donjon (en groupe). Renvoie le niveau où l'objet apparaîtra, ou
--- nil. Dans ns : Lua limite le fichier à 200 variables locales.
+-- dans un donjon (en groupe). Si la suite mène à un donjon mais qu'il reste
+-- des quêtes à faire dehors avant, on attend aussi. Renvoie le niveau où
+-- l'objet apparaîtra, ou nil, et la quête hors donjon de la suite. Dans ns : Lua limite le fichier à 200 variables locales.
 function ns.HardOutdoorQuest(entry)
     if not entry or not entry.itemId or not DB().hideHardQuests then
         return nil
@@ -1422,12 +1426,17 @@ function ns.HardOutdoorQuest(entry)
     if GQCall("Log", "QuestRewardTooHard", entry) ~= true then
         return nil
     end
-    -- Quête de donjon, ou GearQuest ne sait pas le dire : on garde.
+    -- Quête de donjon, ou GearQuest ne sait pas le dire : on garde, sauf s'il
+    -- reste une quête à faire hors donjon dans la suite.
+    local outdoorQuest
     if GQCall("Log", "EntryRequiresInstance", entry) ~= false then
-        return nil
+        outdoorQuest = ns.OutdoorChainQuest(entry)
+        if not outdoorQuest then
+            return nil
+        end
     end
     local level = GQCall("Log", "QuestRewardRecommendedLevel", entry)
-    return type(level) == "number" and level or true
+    return type(level) == "number" and level or true, outdoorQuest
 end
 
 -- Le joueur porte-t-il deux armes ? GearQuest dit si la classe/spé le peut,
@@ -1898,7 +1907,8 @@ local function Evaluate()
                     elseif wearProf then
                         skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "wearSkill", a = wearProf }
                     elseif ns.HardOutdoorQuest(entry) then
-                        skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "hardQuest", a = ns.HardOutdoorQuest(entry) }
+                        local hardLevel, outdoorQuest = ns.HardOutdoorQuest(entry)
+                        skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "hardQuest", a = hardLevel, b = outdoorQuest }
                     else
                         if IsWorn(entry, invSlots) then
                             if hand then
@@ -2110,7 +2120,10 @@ local function SkippedLines(result)
         elseif n.reason == "wearSkill" then
             text = L["#%d %s: needs %s to be worn, not one of your professions."]:format(n.rank, name, L[n.a])
         elseif n.reason == "hardQuest" then
-            if type(n.a) == "number" then
+            if type(n.a) == "number" and n.b then
+                text = L["#%d %s: its quest chain has quests outside a dungeon (%s), too hard before level %d."]
+                    :format(n.rank, name, n.b, n.a)
+            elseif type(n.a) == "number" then
                 text = L["#%d %s: quest outside a dungeon, too hard before level %d."]:format(n.rank, name, n.a)
             else
                 text = L["#%d %s: quest outside a dungeon, too hard for your level."]:format(n.rank, name)
@@ -2152,7 +2165,10 @@ end
 -- parchemin. La colonne de droite fait le total du gain (sans les procs).
 -- Renvoie nil si une stat n'est pas encore chargée. Deuxième retour : les
 -- stats du jeu que Gear Autopilot ne connaît pas (comptées 0), noms affichés.
-local function StatDiffRows(result)
+-- inTooltip : couleurs pour fond sombre, et le poids de chaque stat
+-- ("+10 Intellect × 0,32"). Troisième retour : le total de toutes les lignes,
+-- même celles trop petites pour être affichées.
+local function StatDiffRows(result, inTooltip)
     local slots = {}
     if result.slotName == "MainHand" and #result.baseLinks == 2 then
         -- Arme à deux mains contre main droite + main gauche.
@@ -2182,6 +2198,13 @@ local function StatDiffRows(result)
             end
             row.value = row.value + sign * part.value
             row.points = row.points + sign * part.points
+            -- Points par unité. Pas les mêmes sur les deux objets (type
+            -- d'armure, vitesse de l'arme...) : pas de poids unique à montrer.
+            local unit = part.value ~= 0 and part.points / part.value or 0
+            if row.unit and math.abs(row.unit - unit) > 0.0005 then
+                row.mixed = true
+            end
+            row.unit = row.unit or unit
         end
     end
     add(result.targetLink, result.slotName, 1)
@@ -2194,7 +2217,9 @@ local function StatDiffRows(result)
 
     local rows = {}
     local unknown = {}
+    local total = 0
     for key, row in pairs(diff) do
+        total = total + row.points
         -- Points de dégâts par seconde et pourcentages (critique, toucher...) :
         -- avec une décimale.
         row.decimal = key == "dps" or Catalog.PERCENT[key]
@@ -2214,30 +2239,40 @@ local function StatDiffRows(result)
         return a.value > b.value
     end)
 
+    local up = inTooltip and "|cff20ff20" or "|cff0b5d0b"
+    local down = inTooltip and "|cffff4040" or "|cff8b1010"
+    local none = inTooltip and "|cffaaaaaa" or "|cff6b5a45"
     local lines = {}
     for _, row in ipairs(rows) do
         local label = Catalog.Label(row.key)
+        if inTooltip and not row.mixed and math.abs(row.points) >= 0.05 and math.abs(row.value) > 0 then
+            local weight = string.format(math.abs(row.unit) < 0.1 and "%.3f" or "%.2f", row.unit)
+            if ns.IsFrench() then
+                weight = weight:gsub("%.", ",")
+            end
+            label = label .. " × " .. weight
+        end
         local amount = row.decimal and FormatNumber(math.abs(row.value)) or tostring(math.floor(math.abs(row.value) + 0.5))
         if Catalog.PERCENT[row.key] then
             amount = amount .. " %"
         end
         local left
         if row.value >= 0 then
-            left = "|cff0b5d0b+" .. amount .. " " .. label .. "|r"
+            left = up .. "+" .. amount .. " " .. label .. "|r"
         else
-            left = "|cff8b1010-" .. amount .. " " .. label .. "|r"
+            left = down .. "-" .. amount .. " " .. label .. "|r"
         end
         local right
         if row.points >= 0.05 then
-            right = "|cff0b5d0b+" .. FormatNumber(row.points) .. " pts|r"
+            right = up .. "+" .. FormatNumber(row.points) .. " pts|r"
         elseif row.points <= -0.05 then
-            right = "|cff8b1010-" .. FormatNumber(-row.points) .. " pts|r"
+            right = down .. "-" .. FormatNumber(-row.points) .. " pts|r"
         else
-            right = "|cff6b5a450 pts|r"
+            right = none .. "0 pts|r"
         end
         lines[#lines + 1] = { left = left, right = right }
     end
-    return lines, unknown
+    return lines, unknown, total
 end
 
 -- Le texte "comment l'obtenir" de GearQuest, tel qu'il l'affiche dans son journal.
@@ -3012,6 +3047,98 @@ local function ObjectiveInfo(questId)
     return info
 end
 
+-- Réputation demandée pour prendre une quête : tant qu'elle manque, le PNJ ne
+-- la propose pas. Vient de QuestieDB, sinon de la petite liste ci-dessous.
+-- Dans un bloc do ... end (limite de 200 variables locales).
+do
+local Reputation = {}
+ns.Reputation = Reputation
+
+-- Quêtes de Forever dont on connaît la condition (commentaires de Wowhead et
+-- note de Dungeon Journal). farm : la quête répétable qui fait monter cette
+-- réputation, ce qu'elle rapporte et qui la donne.
+local KNOWN = {
+    -- Report to Rageroar : Neutre avec les Grumegueules.
+    [86752] = {
+        faction = 576, value = 0, name = "Timbermaw Hold",
+        farm = { quest = 86747, name = "Legashi Horns", gain = 100, npc = 235903 },
+    },
+}
+
+-- Réputation de départ de chaque rang, de Haï (1) à Exalté (8).
+local RANKS = { -42000, -6000, -3000, 0, 3000, 9000, 21000, 42000 }
+
+-- Factions qui commencent sous Neutre (comme dans Questie) : si le joueur ne
+-- les a pas encore rencontrées, Neutre n'est pas atteint.
+local START_BELOW_NEUTRAL = { [87] = true, [576] = true, [910] = true }
+
+local function RankOf(value)
+    local rank = 1
+    for i, from in ipairs(RANKS) do
+        if value >= from then
+            rank = i
+        end
+    end
+    return rank
+end
+
+local function RankName(rank)
+    local name = _G["FACTION_STANDING_LABEL" .. rank]
+    return type(name) == "string" and name or tostring(rank)
+end
+
+-- Nom de la faction dans la langue du jeu, et réputation du joueur (0 = début
+-- de Neutre). nil pour ce que le jeu ne donne pas.
+local function FactionInfo(factionId)
+    if C_Reputation and C_Reputation.GetFactionDataByID then
+        local data = Safe(C_Reputation.GetFactionDataByID, factionId)
+        if type(data) == "table" then
+            return data.name, tonumber(data.currentStanding)
+        end
+    elseif GetFactionInfoByID then
+        local ok, name, _, _, _, _, value = pcall(GetFactionInfoByID, factionId)
+        if ok then
+            return name, tonumber(value)
+        end
+    end
+    return nil
+end
+
+-- Ce que la quête demande : { faction, value, name, farm }, ou nil.
+function Reputation.Required(questId)
+    local known = KNOWN[questId]
+    local pair = DBGet("Quest", questId, "requiredMinRep")
+    if type(pair) == "table" and type(pair[1]) == "number" and type(pair[2]) == "number" then
+        local same = known and known.faction == pair[1]
+        return { faction = pair[1], value = pair[2], name = same and known.name, farm = same and known.farm or nil }
+    end
+    return known
+end
+
+-- Où en est le joueur : met (atteinte ou non), faction, rank (rang demandé),
+-- et si on les connaît : have (rang actuel), missing (points qui manquent).
+function Reputation.State(required)
+    local name, value = FactionInfo(required.faction)
+    local result = {
+        faction = type(name) == "string" and name ~= "" and name or required.name or ("#" .. required.faction),
+        rank = RankName(RankOf(required.value)),
+    }
+    -- Demande au milieu d'un rang (Dresseurs de sabres-d'hiver : Neutre + 1500).
+    local extra = required.value - RANKS[RankOf(required.value)]
+    if extra > 0 then
+        result.rank = result.rank .. " + " .. extra
+    end
+    if value then
+        result.met = value >= required.value
+        result.have = RankName(RankOf(value))
+        result.missing = math.max(0, required.value - value)
+    else
+        result.met = required.value <= 0 and not START_BELOW_NEUTRAL[required.faction]
+    end
+    return result
+end
+end
+
 -- Les données fixes d'une suite de quêtes, gardées par objet.
 local pathCache = {}
 
@@ -3057,6 +3184,7 @@ local function StaticPath(entry)
                 requires = step.requires,
                 optional = step.optional,
                 leadsTo = step.leadsTo,
+                reputation = ns.Reputation.Required(questId),
             }
             local startItem = IdList(startedBy[3])[1]
             if type(startItem) == "number" then
@@ -3090,6 +3218,55 @@ local function IsQuestDone(questId)
         completedCache = Safe(GetQuestsCompleted) or {}
     end
     return completedCache and completedCache[questId] and true or false
+end
+
+-- La première quête de la suite qui reste à faire hors donjon (son nom), ou
+-- nil. Ne comptent pas : les quêtes faites, facultatives, sans objectif (il
+-- suffit d'aller parler à quelqu'un) et celles de donjon. Sans QuestieDB, on
+-- ne connaît pas les objectifs : nil. Dans ns : voir HardOutdoorQuest.
+do
+local function HasObjectives(questId)
+    if DBGet("Quest", questId, "triggerEnd") ~= nil then
+        return true
+    end
+    for _, list in pairs(IdList(DBGet("Quest", questId, "objectives"))) do
+        if type(list) == "table" and next(list) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+-- Quête de donjon d'après la liste de GearQuest, son nom ou Dungeon Journal.
+local function IsInstanceQuest(questId, name)
+    local gq = GetGQ()
+    local known = gq and gq.Data.instanceQuest
+    return (type(known) == "table" and known[questId])
+        or GQCall("Log", "TextNamesInstance", name) == true
+        or JournalDungeon(questId) ~= nil
+end
+
+function ns.OutdoorChainQuest(entry)
+    local steps = ChainSteps(entry)
+    if type(steps) ~= "table" then
+        return nil
+    end
+    local anyInstance = false
+    for _, step in ipairs(steps) do
+        anyInstance = anyInstance or IsInstanceQuest(step[1], step[2])
+    end
+    for i, step in ipairs(steps) do
+        local questId = step[1]
+        -- Le donjon n'est reconnu à aucune étape : c'est celui de la quête
+        -- qui donne l'objet, la dernière.
+        local isInstance = IsInstanceQuest(questId, step[2]) or (i == #steps and not anyInstance)
+        if not isInstance and not step.optional and not IsQuestDone(questId) and HasObjectives(questId)
+            and not (QuestieZones() and ObjectiveInfo(questId).dungeon) then
+            return QuestTitle(questId, step[2])
+        end
+    end
+    return nil
+end
 end
 
 local function QuestLogIndex(questId)
@@ -3281,10 +3458,21 @@ local function BuildPath(entry, link)
         end
         local taken = st.logIndex ~= nil
         local takeNow = not taken
+        -- Réputation demandée : une étape de plus avant de prendre la quête.
+        local reputation = quest.reputation and ns.Reputation.State(quest.reputation)
+        if reputation then
+            local met = taken or reputation.met
+            local suffix
+            if not st.done and not met and reputation.have then
+                suffix = L["you: %s, %d points to go"]:format(reputation.have, reputation.missing)
+            end
+            AddLine(L["Reputation"], L["%s with %s"]:format(reputation.rank, reputation.faction), suffix, Status(met, not met))
+            takeNow = takeNow and met
+        end
         if quest.startItem then
             local have = getItemCount(quest.startItem.id) > 0
-            AddLine(L["Get"], ItemNameById(quest.startItem.id), nil, Status(taken or have, not have))
-            takeNow = not taken and have
+            AddLine(L["Get"], ItemNameById(quest.startItem.id), nil, Status(taken or have, takeNow and not have))
+            takeNow = takeNow and have
         end
         local starter = quest.starter and quest.starter.name
             or (quest.startItem and ItemNameById(quest.startItem.id))
@@ -3328,7 +3516,25 @@ local function BuildPath(entry, link)
     end
 
     if not st.logIndex then
-        -- La quête n'est pas encore prise.
+        -- La quête n'est pas encore prise. D'abord la réputation demandée.
+        local reputation = quest.reputation and ns.Reputation.State(quest.reputation)
+        if reputation and not reputation.met then
+            now[#now + 1] = L['Reach %s with %s: "%s" is not offered before that.']:format(reputation.rank, reputation.faction, title)
+            if reputation.have then
+                now[#now + 1] = L["Your reputation: %s, %d points to go."]:format(reputation.have, reputation.missing)
+            end
+            local farm = quest.reputation.farm
+            if farm then
+                local giver = QuestGiver({ { farm.npc } })
+                local farmTitle = QuestTitle(farm.quest, farm.name)
+                if giver then
+                    now[#now + 1] = L['Repeatable quest "%s" from %s: +%d reputation each time.']:format(farmTitle, giver.name, farm.gain)
+                else
+                    now[#now + 1] = L['Repeatable quest "%s": +%d reputation each time.']:format(farmTitle, farm.gain)
+                end
+            end
+            now[#now + 1] = L["Then:"]
+        end
         local item = quest.startItem
         if item then
             local itemName = ItemNameById(item.id)
@@ -4825,9 +5031,10 @@ local EQUIP_LOC_SLOT = {
 }
 
 -- Points gagnés si on équipait cet objet à la place de ce qu'on porte (même
--- logique que la fenêtre). nil si ça n'a pas de sens.
+-- logique que la fenêtre), négatif si on y perd. nil si ça n'a pas de sens.
+-- Deuxième retour : de quoi montrer le calcul (voir DetailLines).
 local function GainForLink(link)
-    local _, _, _, equipLoc = getItemInfoInstant(link)
+    local itemId, _, _, equipLoc = getItemInfoInstant(link)
     local slotName = equipLoc and EQUIP_LOC_SLOT[equipLoc]
     if not slotName or (next(classSlots) and not classSlots[slotName]) then
         return nil
@@ -4839,10 +5046,16 @@ local function GainForLink(link)
             return nil
         end
         local score = Score(link, "MainHand")
-        if score <= 0 then
+        if score <= 0 and not IsCached(itemId) then
             return nil
         end
-        return score - Score(mainHand, "MainHand") - Score(GetInventoryItemLink("player", 17), "SecondaryHand")
+        local offHand = GetInventoryItemLink("player", 17)
+        local gain = score - Score(mainHand, "MainHand") - Score(offHand, "SecondaryHand")
+        return gain, {
+            slotName = "MainHand", targetLink = link, score = score,
+            baseLinks = { mainHand, offHand },
+            worn = { { mainHand, "MainHand" }, { offHand, "SecondaryHand" } },
+        }
     end
 
     local places
@@ -4865,22 +5078,72 @@ local function GainForLink(link)
         places = { { inv, slotName } }
     end
 
-    local best
+    local best, detail
     for _, place in ipairs(places) do
         local worn = GetInventoryItemLink("player", place[1])
         if worn == link then
             return nil -- c'est l'objet porté
         end
         local score = Score(link, place[2])
-        if score <= 0 then
+        -- Un objet chargé qui vaut 0 pour ta spé est une perte : on la montre.
+        if score <= 0 and not IsCached(itemId) then
             return nil
         end
         local gain = score - Score(worn, place[2])
         if not best or gain > best then
             best = gain
+            detail = {
+                slotName = place[2], targetLink = link, score = score,
+                baseLinks = { worn }, worn = { { worn, place[2] } },
+            }
         end
     end
-    return best
+    return best, detail
+end
+
+-- Le calcul sous la ligne de gain : les points de l'objet, ceux de ce qu'il
+-- remplace, puis la différence stat par stat. Le jeu refait l'info-bulle
+-- plusieurs fois par seconde : le dernier calcul sert pendant une seconde.
+local lastKey, lastTime, lastLines
+local function DetailLines(gain, detail)
+    local key = table.concat({ detail.targetLink, detail.slotName, tostring(detail.baseLinks[1]),
+        tostring(detail.baseLinks[2]), tostring(gain) }, "|")
+    if key == lastKey and GetTime() - lastTime < 1 then
+        return lastLines
+    end
+    local lines = {
+        { left = L["This item"], right = FormatNumber(detail.score) .. " pts" },
+    }
+    local anyWorn = false
+    for _, worn in ipairs(detail.worn) do
+        if worn[1] then
+            anyWorn = true
+            lines[#lines + 1] = {
+                left = L["Worn: %s"]:format(Suffix.WornName(worn[1]) or "?"),
+                right = FormatNumber(Score(worn[1], worn[2])) .. " pts",
+            }
+        end
+    end
+    if not anyWorn then
+        lines[#lines + 1] = { left = L["Worn: nothing"], right = "0 pts" }
+    end
+    local rows, _, total = StatDiffRows(detail, true)
+    if rows then
+        lines[#lines + 1] = { left = L["Difference (stat × its weight for your spec):"] }
+        for _, row in ipairs(rows) do
+            lines[#lines + 1] = row
+        end
+        -- Objet sans stat reconnue : ses points viennent directement de GearQuest.
+        local rest = gain - total
+        if math.abs(rest) >= 0.05 then
+            lines[#lines + 1] = {
+                left = L["Other (GearQuest score)"],
+                right = (rest > 0 and "|cff20ff20+" or "|cffff4040-") .. FormatNumber(math.abs(rest)) .. " pts|r",
+            }
+        end
+    end
+    lastKey, lastTime, lastLines = key, GetTime(), lines
+    return lines
 end
 
 -- Une ligne rouge (mauvaise classe, type d'armure ou d'arme non maîtrisé...)
@@ -4929,7 +5192,7 @@ local function AddGainLine(tooltip, link)
     if type(link) ~= "string" or link == "" or not getItemInfoInstant or not GetGQ() then
         return
     end
-    local gain = GainForLink(link)
+    local gain, detail = GainForLink(link)
     if not gain or TooltipSaysUnusable(tooltip) then
         return
     end
@@ -4943,6 +5206,15 @@ local function AddGainLine(tooltip, link)
         text = "|cffaaaaaa0 pts|r"
     end
     tooltip:AddDoubleLine("|cff33ff99Gear Autopilot|r", text)
+    if DB().tooltipDetail then
+        for _, line in ipairs(DetailLines(gain, detail)) do
+            if line.right then
+                tooltip:AddDoubleLine("  " .. line.left, line.right, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85)
+            else
+                tooltip:AddLine("  " .. line.left, 0.6, 0.6, 0.6)
+            end
+        end
+    end
 end
 
 local function HookTooltips()
@@ -5469,7 +5741,7 @@ local function BuildOptionsPanel()
     local heading = Heading(panel, intro, -18, L["Objectives"])
     local quests = Add(OptionBox(panel, heading, -6,
         L["Hide too hard quests outside dungeons"],
-        L["A quest reward waits until you are 4 levels under the item's level. Quests done in a dungeon, in a group, are always suggested."],
+        L["A quest reward waits until you are 4 levels under the item's level. Quests done in a dungeon, in a group, are suggested earlier, unless their chain still has quests to do outside."],
         function() return DB().hideHardQuests end,
         function(on)
             DB().hideHardQuests = on
@@ -5487,12 +5759,19 @@ local function BuildOptionsPanel()
         end))
     local tooltip = Add(OptionBox(panel, alerts.note, -10,
         L["Gain in item tooltips"],
-        L["The points you would gain by equipping the item you hover."],
+        L["The points you would gain by equipping the item you hover, negative if you would lose some."],
         function() return DB().tooltip end,
         function(on)
             DB().tooltip = on
         end))
-    local minimap = Add(OptionBox(panel, tooltip.note, -10,
+    local detail = Add(OptionBox(panel, tooltip.note, -10,
+        L["Show how the gain is calculated"],
+        L["Under the gain in item tooltips: the points of both items, then each stat gained or lost. Needs the box above."],
+        function() return DB().tooltipDetail end,
+        function(on)
+            DB().tooltipDetail = on
+        end))
+    local minimap = Add(OptionBox(panel, detail.note, -10,
         L["Minimap icon"],
         L["Left-click opens the window, right-click opens the main objective in GearQuest."],
         function() return not DB().minimap.hide end,
@@ -5661,7 +5940,7 @@ for _, event in ipairs({ "CHARACTER_POINTS_CHANGED", "PLAYER_TALENT_UPDATE", "AC
 end
 -- Métier appris ou oublié : les objets fabriqués liés changent (mode automatique).
 pcall(events.RegisterEvent, events, "SKILL_LINES_CHANGED")
--- Quêtes et sacs : seule l'étape de la suite de quêtes change, on redessine
+-- Quêtes, sacs et réputation : seule l'étape de la suite de quêtes change, on redessine
 -- la fenêtre (si elle est ouverte) sans tout recalculer.
 local PATH_EVENTS = {
     QUEST_ACCEPTED = true,
@@ -5669,6 +5948,7 @@ local PATH_EVENTS = {
     QUEST_REMOVED = true,
     QUEST_LOG_UPDATE = true,
     BAG_UPDATE_DELAYED = true,
+    UPDATE_FACTION = true,
 }
 for event in pairs(PATH_EVENTS) do
     pcall(events.RegisterEvent, events, event)
@@ -5688,6 +5968,11 @@ end
 events:SetScript("OnEvent", function(_, event)
     if PATH_EVENTS[event] then
         SchedulePathRender()
+        -- Une quête rendue peut finir la partie hors donjon d'une suite :
+        -- l'objet n'a plus à attendre (ns.OutdoorChainQuest).
+        if event == "QUEST_TURNED_IN" and DB().hideHardQuests then
+            ScheduleRefresh(2)
+        end
         return
     end
     if event ~= "GET_ITEM_INFO_RECEIVED" then

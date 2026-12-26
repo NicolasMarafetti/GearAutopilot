@@ -7,18 +7,18 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 ## Features
 
 - A window in the GearQuest style: the item, the stats you gain and lose, and where to get it
-- **Quest chain guide**: for an item from a quest or a quest chain, what to do right now (who to see or kill, and where) and every step of the chain, ticked as you go, with **Arrow** (TomTom) and **Map** buttons. Optional lead-in quests are marked "(optional)", with the quest they lead to and who gives it if you skip them
+- **Quest chain guide**: for an item from a quest or a quest chain, what to do right now (who to see or kill, and where) and every step of the chain, ticked as you go, with **Arrow** (TomTom) and **Map** buttons. Optional lead-in quests are marked "(optional)", with the quest they lead to and who gives it if you skip them. When a quest needs a reputation, it is a step of its own, with your current rank and the points to go
 - ◀ ▶ to browse the next upgrades, ranked by gain
 - **Track**, **Remove** and **Open in GearQuest** buttons
 - **Alerts**: when your main objective changes, a chat message and a glowing minimap icon
-- **Item tooltips**: the points you would gain by equipping any item you hover
+- **Item tooltips**: the points you would gain (or lose, in red) by equipping any item you hover, with the calculation: the points of both items, then each stat and its weight
 - Minimap icon (LibDBIcon supported) and a LibDataBroker feed for info bars
 - Follows GearQuest's Active list: items you removed in GearQuest are skipped
 - Rings, trinkets and dual-wield weapons: each of the two places gets its own objective
 - Two-handers are compared to a one-hander + off-hand pair: only the better choice is suggested, and the window says why
 - When the objective is not GearQuest's #1, the window explains why
 - Skips items whose quest chain starts above your level (with QuestieDB, installed with Questie)
-- **Too hard quests**: a reward from a quest outside a dungeon waits until you are 4 levels under the item's level; dungeon quests, done in a group, are always suggested (on by default, can be turned off in the options)
+- **Too hard quests**: a reward from a quest outside a dungeon waits until you are 4 levels under the item's level; dungeon quests, done in a group, are suggested earlier, unless their chain still has quests to do outside (on by default, can be turned off in the options)
 - **Professions**: crafted items that bind when picked up, and items that need a profession to be worn ("Requires Engineering (100)"), are only suggested for your professions (the ones this character knows, or the ones you pick)
 - Drop chances of boss loot (with AtlasLoot Forever)
 - **Dungeon part**: for a boss drop or a quest step in a dungeon, the dungeon, its levels, the boss and how to get in, with **Location** (the entrance on the world map, like "Show Location" in Dungeon Journal) and **Journal** (opens Dungeon Journal on the boss) buttons (with Forever Dungeon Journal)
@@ -33,7 +33,7 @@ Item stats are read in GearQuest's own catalogue ("GearQuest Forever: Item Stats
 Esc > Options > AddOns > Gear Autopilot, or the **Options** button at the top left of the window:
 
 - Hide too hard quests outside dungeons (on by default)
-- Upgrade alerts, gain in item tooltips, minimap icon
+- Upgrade alerts, gain in item tooltips, show how the gain is calculated, minimap icon
 - Open the window, choose my professions, put the window back in the middle
 - Give my feedback or report a bug (also the speech bubble at the top of the window)
 

@@ -27,7 +27,7 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 - **Feedback in two clicks**: the speech bubble at the top of the window gives you a link to paste in your browser and a report already written (versions, settings, errors; nothing personal)
 - English and French
 
-Item stats are read in GearQuest's own catalogue ("GearQuest Forever: Item Stats"), the one GearQuest ranks its lists with. The points can differ from GearQuest's for armor: GearQuest counts lighter armor for less, Gear Autopilot does not. Procs and "Use:" effects are not counted in the points. Mana and health per 5 sec are. If a stat is not counted, the window says so under the item.
+Item stats are read in GearQuest's own catalogue ("GearQuest Forever: Item Stats"), the one GearQuest ranks its lists with. The points can differ from GearQuest's for armor: GearQuest counts lighter armor for less, Gear Autopilot does not. Procs and "Use:" effects are estimated with GearQuest's rules (for example, 2 triggers per minute when the text gives no rate) and have their own line; the window says when an effect is worth no points. Mana and health per 5 sec are. If a stat is not counted, the window says so under the item.
 
 ## Options
 

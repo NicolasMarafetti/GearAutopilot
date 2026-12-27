@@ -98,6 +98,8 @@ local GQ_FUNCTIONS = {
     { nil, "TL" },
     { "Data", "MakeSuffixTargetLink" },
     { "Data", "EnsureItemStats" },
+    { "Data", "GetItemFact" },
+    { "Custom", "Consume" },
     { "Data", "EntrySuffixMatchesLink" },
     { "Data", "ShowEntryItemTooltip" },
     { "Data", "SlotLabel" },
@@ -275,6 +277,9 @@ local Suffix = {
     -- Lien fabriqué -> nom anglais du suffixe ("of Shadow Wrath"), pour
     -- trouver ses stats dans le catalogue de GearQuest (voir Catalog).
     nameByLink = {},
+    -- Suffixe sans numéro dans GearQuest -> notre numéro (voir TargetLink).
+    marks = {},
+    lastMark = 900000,
 }
 
 -- Les stats du jeu pour ce lien, complétées par le suffixe si le jeu ne l'a
@@ -310,7 +315,19 @@ end
 local function TargetLink(entry)
     local link = GQCall("Data", "MakeSuffixTargetLink", entry)
     if not link then
-        return "item:" .. entry.itemId
+        if type(entry.suffix) ~= "string" or entry.suffix == "" then
+            return "item:" .. entry.itemId
+        end
+        -- GearQuest n'a pas le numéro de ce suffixe (deux sur trois). Le lien
+        -- simple serait le même pour "of the Bear" et "of the Owl" : on met
+        -- notre propre numéro dans le champ "exemplaire unique" (le 8e), qui
+        -- ne change rien pour le jeu. Les stats viennent du catalogue.
+        local key = entry.suffix .. "|" .. tostring(entry.suffixRange or "")
+        if not Suffix.marks[key] then
+            Suffix.lastMark = Suffix.lastMark + 1
+            Suffix.marks[key] = Suffix.lastMark
+        end
+        link = ("item:%d:0:0:0:0:0:0:%d:0"):format(entry.itemId, Suffix.marks[key])
     end
     if type(entry.suffixRange) == "string" and entry.suffixRange ~= "" then
         Suffix.byLink[link] = entry.suffixRange
@@ -379,7 +396,7 @@ local API_STAT = {
     MANA_REGENERATION = "mp5", POWER_REGEN0 = "mp5",
     HEALTH_REGEN = "hp5", HEALTH_REGENERATION = "hp5",
     DAMAGE_PER_SECOND = "dps", ARMOR = "armor",
-    SPELL_PENETRATION = false, ATTACK_POWER_VS_DEMON = false, ATTACK_POWER_VS_UNDEAD = false,
+    SPELL_PENETRATION = false, ATTACK_POWER_VS_DEMON = "apVs", ATTACK_POWER_VS_UNDEAD = "apVs",
 }
 
 -- Clés que le jeu a renvoyées et qu'on ne connaît pas (pour /autopilot status).
@@ -437,6 +454,10 @@ for key, global in pairs({
     end
 end
 
+-- Passifs lus dans l'info-bulle ("Chance on hit: ..."), par objet : en secours
+-- pour un objet que GearQuest ne connaît pas (voir ns.ProcPoints).
+ns.procText = {}
+
 local scanner
 local function TooltipExtras(link)
     if not scanner then
@@ -448,11 +469,22 @@ local function TooltipExtras(link)
         return {}
     end
     local found = {}
+    local procs = {}
+    local plus = {}
     for i = 2, scanner:NumLines() do
         local line = _G["GearAutopilotScanTooltipTextLeft" .. i]
         local text = line and line:GetText()
         if type(text) == "string" then
-            local lower = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):lower()
+            local plain = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+            local lower = plain:lower()
+            local plusKey, plusAmount = ns.PlusLine(plain)
+            if plusKey then
+                plus[plusKey] = math.max(plus[plusKey] or 0, plusAmount)
+            end
+            if lower:find("^chance on hit") or lower:find("^use:") or (lower:find("^equip:")
+                and (lower:find("chance on ", 1, true) or lower:find("a chance to", 1, true) or lower:find("%% chance"))) then
+                procs[#procs + 1] = plain
+            end
             -- Pas les auras de groupe, les effets "Utiliser :" ni les procs.
             if not lower:find("party", 1, true) and not lower:find("groupe", 1, true)
                 and not lower:find("^use") and not lower:find("^utiliser")
@@ -470,7 +502,11 @@ local function TooltipExtras(link)
         end
     end
     scanner:Hide()
-    return found
+    local itemId = tonumber(link:match("item:(%d+)"))
+    if itemId then
+        ns.procText[itemId] = #procs > 0 and table.concat(procs, " ") or nil
+    end
+    return found, plus
 end
 
 -- Les poids de la spé choisie dans GearQuest, comme le catalogue les prend :
@@ -487,8 +523,11 @@ local function SpecWeights()
     local specId = GQCall(nil, "GetEffectiveSpec")
     local result = { weights = {}, dps = 0, dpsRanged = 0, speed = 0 }
     if gq and classFile and specId then
+        -- Pour les passifs (ns.ProcPoints) : la classe et la spé de base.
+        result.classFile, result.base = classFile, specId
         local custom = gq.Custom and GQCall("Custom", "Get", classFile, specId)
         if type(custom) == "table" and type(gq.Custom.Weights) == "function" then
+            result.base = custom.base or specId
             local level = GQCall(nil, "GetEffectiveLevel") or UnitLevel("player")
             local ok, weights, dps, dpsRanged, speed = pcall(gq.Custom.Weights, gq.Custom, classFile, custom, level)
             if ok and type(weights) == "table" then
@@ -500,7 +539,15 @@ local function SpecWeights()
             local classTable = type(gq.ScoringWeights) == "table" and gq.ScoringWeights[classFile]
             local row = type(classTable) == "table" and classTable[specId]
             if type(row) == "table" then
-                result.weights = type(row.weights) == "table" and row.weights or {}
+                for key, value in pairs(type(row.weights) == "table" and row.weights or {}) do
+                    result.weights[key] = value
+                end
+                -- Puissance d'attaque contre un type de créature : un tiers de
+                -- la puissance d'attaque. GearQuest l'ajoute lui-même pour une
+                -- spé perso (Custom:Weights), pas dans cette table.
+                if result.weights.apVs == nil then
+                    result.weights.apVs = (result.weights.ap or 0) / 3
+                end
                 result.dps = row.dpsWeight or 0
                 result.dpsRanged = row.dpsWeightRanged or 0
                 result.speed = row.speedWeight or 0
@@ -577,6 +624,8 @@ local Catalog = {
         blockValue = { nil, "Block value" },
         defense = { nil, "Defense" },
         expertise = { nil, "Expertise" },
+        proc = { nil, "Special effect (estimate)" },
+        wornProc = { nil, "Special effect of what you wear (estimate)" },
         feralCombat = { nil, "Feral combat skill" },
         resHoly = { "RESISTANCE1_NAME", "Holy resistance" },
         resFire = { "RESISTANCE2_NAME", "Fire resistance" },
@@ -618,10 +667,37 @@ function Catalog.Roll(itemId, name)
     return nil
 end
 
--- Le lien porte un suffixe aléatoire (7e champ après l'objet).
+-- Le lien porte un suffixe aléatoire. Dans Forever, il est dans la liste de
+-- bonus et l'ancien champ du suffixe est vide : Righteous Spaulders of Strength
+-- = item:10075::::::::49:1489::1:1:12732:... (1 bonus, le 12732). Les liens
+-- fabriqués par GearQuest gardent l'ancien champ. Un bonus qui n'est pas un
+-- suffixe ne gêne pas : on ne compte que ce que le jeu ajoute à l'objet de base.
 function Catalog.HasSuffix(link)
-    local id = link:match("item:%-?%d+:%-?%d*:%-?%d*:%-?%d*:%-?%d*:%-?%d*:(%-?%d+)")
-    return id ~= nil and tonumber(id) ~= 0
+    local fields = {}
+    for field in ((link:match("item:([%-%d:]+)") or "") .. ":"):gmatch("([^:]*):") do
+        fields[#fields + 1] = tonumber(field) or 0
+    end
+    -- 1 objet, 2 enchantement, 3-6 gemmes, 7 suffixe... 13 nombre de bonus.
+    return (fields[7] or 0) ~= 0 or (fields[13] or 0) > 0
+end
+
+-- Les lignes "+15 Strength" de l'info-bulle, en clés du jeu. En secours quand
+-- le jeu ne donne pas les stats du suffixe.
+function ns.PlusLine(text)
+    local amount, name = text:match("^%+(%d+) (.-)%s*$")
+    if not amount then
+        return nil
+    end
+    local apiKey = Suffix.STAT[name]
+    if not apiKey then
+        for _, key in pairs(Suffix.STAT) do
+            if _G[key] == name then
+                apiKey = key
+                break
+            end
+        end
+    end
+    return apiKey, tonumber(amount)
 end
 
 -- Les stats que le suffixe ajoute, d'après le jeu : celles du lien moins
@@ -692,6 +768,7 @@ local function CatalogEntries(link)
 
     local itemId = tonumber(link:match("item:(%d+)"))
     local row = Catalog.Row(itemId)
+    local extras, plus = TooltipExtras(link)
     if row then
         for key, value in pairs(row) do
             if type(value) == "number" and value ~= 0 and not Catalog.SKIP[key] then
@@ -708,7 +785,29 @@ local function CatalogEntries(link)
                 end
             end
         elseif Catalog.HasSuffix(link) then
-            addGame(Catalog.SuffixStats(link, itemId), true)
+            local delta = Catalog.SuffixStats(link, itemId)
+            local counted = false
+            for apiKey in pairs(delta) do
+                counted = counted or CatalogKey(apiKey) ~= "armor"
+            end
+            addGame(delta, true)
+            if not counted then
+                -- Le jeu n'a pas compté le suffixe : ce que l'info-bulle
+                -- montre en plus du catalogue.
+                local missing = {}
+                for apiKey, amount in pairs(plus or {}) do
+                    local key = CatalogKey(apiKey)
+                    local known = key and byKey[key]
+                    known = known and known.amount * (RATING_PER_UNIT[key] or 1) or 0
+                    if amount > known then
+                        missing[apiKey] = amount - known
+                    end
+                end
+                addGame(missing, true)
+            end
+        elseif Suffix.byLink[link] then
+            -- Suffixe sans numéro, absent du catalogue : le texte de GearQuest.
+            addGame(Suffix.Fill(link, {}), true)
         end
         if byKey.heal and byKey.damageDone and byKey.heal.amount == byKey.damageDone.amount then
             byKey.heal.source, byKey.damageDone.source = "spellPower", "spellPower"
@@ -721,7 +820,7 @@ local function CatalogEntries(link)
     end
     -- Mana et vie toutes les 5 s (absents du catalogue), armure et blocage :
     -- lus dans l'info-bulle quand ils manquent.
-    for key, amount in pairs(TooltipExtras(link)) do
+    for key, amount in pairs(extras) do
         if not byKey[key] then
             byKey[key] = { amount = amount, source = key }
         end
@@ -735,9 +834,62 @@ local FOLD_INTO = {
     spellHaste = "haste", damageDone = "sp",
 }
 
+-- Les points du passif d'un objet ("Chance on hit: Deal 294 damage"), avec les
+-- règles de GearQuest : 2 déclenchements par minute si le texte ne dit rien,
+-- les dégâts comptés comme des DPS, un étourdissement compté 0... Son calcul
+-- (CustomSpec.lua ProcPoints) est privé. On fait donc noter à GearQuest un objet
+-- fictif avec le passif, puis sans : la différence est le passif. 0 si l'objet
+-- n'en a pas, ou s'il ne rapporte rien à la spé.
+function ns.ProcPoints(itemId, slotName, dps)
+    local fact = GQCall("Data", "GetItemFact", itemId)
+    local text
+    if type(fact) == "table" then
+        text = fact.proc
+    else
+        text = ns.procText[itemId]
+    end
+    local spec = SpecWeights()
+    if type(text) ~= "string" or text == "" or not spec.classFile then
+        return 0
+    end
+    local facts = Catalog.Row(itemId)
+    local _, _, _, equipLoc = getItemInfoInstant(itemId)
+    local function score(proc)
+        local job = {
+            classFile = spec.classFile,
+            specId = "GearAutopilot",
+            record = { base = spec.base },
+            weightsAt = function()
+                return spec.weights, spec.dps, spec.dpsRanged, spec.speed
+            end,
+            stats = { [itemId] = { dps = dps, spd = facts and facts.spd } },
+            bands = {},
+        }
+        GQCall("Custom", "Consume", job, {
+            id = "GearAutopilot",
+            itemId = itemId,
+            slot = slotName,
+            hand = equipLoc == "INVTYPE_2HWEAPON" and "two" or "one",
+            classes = { [spec.classFile] = true },
+            minLevel = GQCall(nil, "GetEffectiveLevel") or UnitLevel("player"),
+            proc = proc,
+        })
+        for _, band in pairs(job.bands) do
+            for _, list in pairs(band.slots) do
+                return list[1] and list[1].pipelineScore
+            end
+        end
+    end
+    local with, without = score(text), score(nil)
+    if type(with) ~= "number" or type(without) ~= "number" then
+        return 0
+    end
+    return with - without
+end
+
 -- Les points de chaque stat de l'objet, avec les règles du catalogue
--- (CustomSpec.lua Fold, StatScore, ScorePiece, sans les procs). Leur somme
--- est le score de l'objet. parts[ligne affichée] = { value = quantité,
+-- (CustomSpec.lua Fold, StatScore, ScorePiece), et ceux de son passif
+-- (parts.proc). Leur somme est le score de l'objet. parts[ligne affichée] = { value = quantité,
 -- points = points } : la ligne est une clé du catalogue ("sta", "spShadow",
 -- "spellPower"), ou la clé du jeu d'une stat qui ne compte pas. nil si
 -- l'objet n'a aucune stat reconnue.
@@ -745,7 +897,8 @@ local FOLD_INTO = {
 -- moins le tissu que les mailles...) : une stat vaut pareil sur tout objet.
 local function ItemParts(link, slotName, itemId)
     local byKey, others = CatalogEntries(link)
-    if not next(byKey) then
+    local procPoints = ns.ProcPoints(itemId, slotName, byKey.dps and byKey.dps.amount)
+    if not next(byKey) and procPoints == 0 then
         return nil
     end
     local spec = SpecWeights()
@@ -800,6 +953,9 @@ local function ItemParts(link, slotName, itemId)
             part.value = value
         end
         part.points = part.points + points
+    end
+    if procPoints ~= 0 then
+        parts.proc = { value = 1, points = procPoints }
     end
     for apiKey, value in pairs(others) do
         parts[apiKey] = { value = value, points = 0 }
@@ -2216,7 +2372,7 @@ end
 
 -- Lignes de GAIN : à gauche la stat gagnée ou perdue ("+10 Intellect"), à
 -- droite les points qu'elle rapporte ou coûte. Couleurs lisibles sur le
--- parchemin. La colonne de droite fait le total du gain (sans les procs).
+-- parchemin. La colonne de droite fait le total du gain.
 -- Renvoie nil si une stat n'est pas encore chargée. Deuxième retour : les
 -- stats du jeu que Gear Autopilot ne connaît pas (comptées 0), noms affichés.
 -- inTooltip : couleurs pour fond sombre, et le poids de chaque stat
@@ -2245,6 +2401,11 @@ local function StatDiffRows(result, inTooltip)
             return
         end
         for key, part in pairs(parts or {}) do
+            -- Deux passifs différents ne se soustraient pas dans une même ligne :
+            -- celui de l'objet porté a la sienne, en négatif.
+            if key == "proc" and sign < 0 then
+                key = "wornProc"
+            end
             local row = diff[key]
             if not row then
                 row = { key = key, value = 0, points = 0 }
@@ -2299,7 +2460,8 @@ local function StatDiffRows(result, inTooltip)
     local lines = {}
     for _, row in ipairs(rows) do
         local label = Catalog.Label(row.key)
-        if inTooltip and not row.mixed and math.abs(row.points) >= 0.05 and math.abs(row.value) > 0 then
+        local isProc = row.key == "proc" or row.key == "wornProc"
+        if inTooltip and not isProc and not row.mixed and math.abs(row.points) >= 0.05 and math.abs(row.value) > 0 then
             local weight = string.format(math.abs(row.unit) < 0.1 and "%.3f" or "%.2f", row.unit)
             if ns.IsFrench() then
                 weight = weight:gsub("%.", ",")
@@ -2311,7 +2473,10 @@ local function StatDiffRows(result, inTooltip)
             amount = amount .. " %"
         end
         local left
-        if row.value >= 0 then
+        if isProc then
+            -- Le passif n'a pas de quantité : seulement ses points.
+            left = (row.points >= 0 and up or down) .. label .. "|r"
+        elseif row.value >= 0 then
             left = up .. "+" .. amount .. " " .. label .. "|r"
         else
             left = down .. "-" .. amount .. " " .. label .. "|r"
@@ -3918,6 +4083,7 @@ local function CreateRewardButton(parent)
     button.name:SetTextColor(1, 1, 1)
 
     button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    button.gearAutopilotReward = true
     button:SetScript("OnEnter", function(self)
         if not self.result then
             return
@@ -4683,7 +4849,13 @@ Render = function()
     -- catalogue de GearQuest absent.
     local notes = {}
     if type(entry.proc) == "string" and entry.proc ~= "" then
-        notes[#notes + 1] = L["Special effect not counted in the points:"] .. "\n" .. TL(entry.proc)
+        local ok, parts = pcall(ItemParts, result.targetLink, result.slotName, entry.itemId)
+        local proc = ok and parts and parts.proc
+        local title = L["Special effect not counted in the points:"]
+        if proc then
+            title = L["Special effect, estimated at %s pts with GearQuest's rules:"]:format(FormatNumber(proc.points))
+        end
+        notes[#notes + 1] = title .. "\n" .. TL(entry.proc)
     end
     if unknownLabels and #unknownLabels > 0 then
         notes[#notes + 1] = L["Stats not counted in the points (unknown to Gear Autopilot): %s. Click the speech bubble at the top of the window to tell the author."]
@@ -5245,6 +5417,13 @@ local function AddGainLine(tooltip, link)
     end
     if type(link) ~= "string" or link == "" or not getItemInfoInstant or not GetGQ() then
         return
+    end
+    -- Récompense de la fenêtre : le lien de l'info-bulle peut perdre le suffixe,
+    -- celui de l'objectif l'a toujours.
+    local owner = tooltip.GetOwner and tooltip:GetOwner()
+    local result = owner and owner.gearAutopilotReward and owner.result
+    if result and tonumber(link:match("item:(%d+)")) == result.entry.itemId then
+        link = result.targetLink
     end
     local gain, detail = GainForLink(link)
     if not gain or TooltipSaysUnusable(tooltip) then

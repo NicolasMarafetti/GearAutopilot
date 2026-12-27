@@ -1841,8 +1841,6 @@ local function EvaluateMultiPlace(list, places, fits, results)
     return pending
 end
 
-local classSlots = {}
-
 local function Evaluate()
     local classFile = GQCall(nil, "GetEffectiveClass")
     if not classFile then
@@ -1854,11 +1852,6 @@ local function Evaluate()
     local dualWield = UsesDualWield()
     Prof.learned = Prof.Learned()
     Prof.current = Prof.Chosen() or Prof.learned
-
-    classSlots = {}
-    for _, slotName in ipairs(slots) do
-        classSlots[slotName] = true
-    end
 
     -- Trace du calcul des mains, pour "/autopilot mains" (diagnostic).
     local handTrace = {}
@@ -2379,7 +2372,7 @@ end
 -- ("+10 Intellect × 0,32"). Troisième retour : le total de toutes les lignes,
 -- même celles trop petites pour être affichées.
 local function StatDiffRows(result, inTooltip)
-    local slots = {}
+    local slots = result.baseSlots or {}
     if result.slotName == "MainHand" and #result.baseLinks == 2 then
         -- Arme à deux mains contre main droite + main gauche.
         slots = { "MainHand", "SecondaryHand" }
@@ -5256,21 +5249,74 @@ local EQUIP_LOC_SLOT = {
     INVTYPE_RELIC = "Ranged",
 }
 
--- Points gagnés si on équipait cet objet à la place de ce qu'on porte (même
--- logique que la fenêtre), négatif si on y perd. nil si ça n'a pas de sens.
--- Deuxième retour : de quoi montrer le calcul (voir DetailLines).
-local function GainForLink(link)
-    local itemId, _, _, equipLoc = getItemInfoInstant(link)
-    local slotName = equipLoc and EQUIP_LOC_SLOT[equipLoc]
-    if not slotName or (next(classSlots) and not classSlots[slotName]) then
-        return nil
-    end
-    local mainHand = GetInventoryItemLink("player", 16)
+-- Emplacement du personnage -> nom d'emplacement de GearQuest. Sans la chemise
+-- (4) ni le tabard (19), qui n'ont pas de points.
+local INV_SLOT = {
+    [1] = "Head", [2] = "Neck", [3] = "Shoulder", [5] = "Chest", [6] = "Waist",
+    [7] = "Legs", [8] = "Feet", [9] = "Wrist", [10] = "Hands", [11] = "Finger",
+    [12] = "Finger", [13] = "Trinket", [14] = "Trinket", [15] = "Back",
+    [16] = "MainHand", [17] = "SecondaryHand", [18] = "Ranged",
+}
 
-    if equipLoc == "INVTYPE_2HWEAPON" then
-        if link == mainHand then
+-- L'emplacement où l'objet survolé est porté, ou nil. guid : l'exemplaire
+-- survolé, quand le jeu le donne. Il distingue l'anneau porté du même anneau
+-- dans un sac. Sinon (lien dans le chat...), le lien de l'objet.
+local function WornSlot(link, guid)
+    if guid and not (issecretvalue and issecretvalue(guid))
+        and C_Item and C_Item.GetItemGUID and ItemLocation and ItemLocation.CreateFromEquipmentSlot then
+        local known = false
+        for inv in pairs(INV_SLOT) do
+            if GetInventoryItemLink("player", inv) then
+                local ok, worn = pcall(function()
+                    return C_Item.GetItemGUID(ItemLocation:CreateFromEquipmentSlot(inv))
+                end)
+                if ok and worn and not (issecretvalue and issecretvalue(worn)) then
+                    known = true
+                    if worn == guid then
+                        return inv
+                    end
+                end
+            end
+        end
+        if known then
             return nil
         end
+    end
+    local wanted = link:match("item:[%-%d:]+")
+    for inv in pairs(INV_SLOT) do
+        local worn = GetInventoryItemLink("player", inv)
+        if worn and (worn == link or worn:match("item:[%-%d:]+") == wanted) then
+            return inv
+        end
+    end
+    return nil
+end
+
+-- Points gagnés si on équipait cet objet à la place de ce qu'on porte (même
+-- logique que la fenêtre), négatif si on y perd. Pour un objet déjà porté
+-- (wornSlot) : ses points. nil si ce n'est pas un objet qui s'équipe, ou s'il
+-- n'est pas encore chargé.
+-- Deuxième retour : de quoi montrer le calcul (voir DetailLines).
+local function GainForLink(link, wornSlot)
+    local itemId, _, _, equipLoc = getItemInfoInstant(link)
+    local slotName = equipLoc and EQUIP_LOC_SLOT[equipLoc]
+    if not slotName then
+        return nil
+    end
+
+    if wornSlot then
+        local score = Score(link, INV_SLOT[wornSlot])
+        if score <= 0 and not IsCached(itemId) then
+            return nil
+        end
+        return score, {
+            equipped = true, slotName = INV_SLOT[wornSlot], targetLink = link, score = score,
+            baseLinks = {}, worn = {},
+        }
+    end
+
+    local mainHand = GetInventoryItemLink("player", 16)
+    if equipLoc == "INVTYPE_2HWEAPON" then
         local score = Score(link, "MainHand")
         if score <= 0 and not IsCached(itemId) then
             return nil
@@ -5279,48 +5325,50 @@ local function GainForLink(link)
         local gain = score - Score(mainHand, "MainHand") - Score(offHand, "SecondaryHand")
         return gain, {
             slotName = "MainHand", targetLink = link, score = score,
-            baseLinks = { mainHand, offHand },
+            -- Une main vide ne doit pas décaler la main gauche.
+            baseLinks = mainHand and { mainHand, offHand } or { offHand },
+            baseSlots = not mainHand and { "SecondaryHand" } or nil,
             worn = { { mainHand, "MainHand" }, { offHand, "SecondaryHand" } },
         }
     end
 
+    -- { emplacement, nom pour l'objet survolé, nom pour l'objet porté }
     local places
+    local twoHand = IsTwoHand(mainHand)
     if slotName == "Finger" then
         places = { { 11, "Finger" }, { 12, "Finger" } }
     elseif slotName == "Trinket" then
         places = { { 13, "Trinket" }, { 14, "Trinket" } }
-    elseif equipLoc == "INVTYPE_WEAPON" and UsesDualWield() then
+    elseif equipLoc == "INVTYPE_WEAPON" and UsesDualWield() and not twoHand then
         places = { { 16, "MainHand" }, { 17, "SecondaryHand" } }
-    elseif slotName == "SecondaryHand" then
-        if IsTwoHand(mainHand) then
-            return nil
-        end
-        places = { { 17, "SecondaryHand" } }
+    elseif slotName == "SecondaryHand" and twoHand then
+        -- Un objet de main gauche fait retirer l'arme à deux mains.
+        places = { { 16, "SecondaryHand", "MainHand" } }
     else
-        local inv = (GQCall("Data", "GetInventorySlots", slotName) or {})[1]
-        if not inv then
-            return nil
+        for inv, name in pairs(INV_SLOT) do
+            if name == slotName then
+                places = { { inv, slotName } }
+                break
+            end
         end
-        places = { { inv, slotName } }
     end
 
     local best, detail
     for _, place in ipairs(places) do
         local worn = GetInventoryItemLink("player", place[1])
-        if worn == link then
-            return nil -- c'est l'objet porté
-        end
+        local wornName = place[3] or place[2]
         local score = Score(link, place[2])
         -- Un objet chargé qui vaut 0 pour ta spé est une perte : on la montre.
         if score <= 0 and not IsCached(itemId) then
             return nil
         end
-        local gain = score - Score(worn, place[2])
+        local gain = score - Score(worn, wornName)
         if not best or gain > best then
             best = gain
             detail = {
                 slotName = place[2], targetLink = link, score = score,
-                baseLinks = { worn }, worn = { { worn, place[2] } },
+                baseLinks = { worn }, baseSlots = { wornName }, worn = { { worn, wornName } },
+                replacesTwoHand = place[3] ~= nil,
             }
         end
     end
@@ -5333,29 +5381,38 @@ end
 local lastKey, lastTime, lastLines
 local function DetailLines(gain, detail)
     local key = table.concat({ detail.targetLink, detail.slotName, tostring(detail.baseLinks[1]),
-        tostring(detail.baseLinks[2]), tostring(gain) }, "|")
+        tostring(detail.baseLinks[2]), tostring(gain), tostring(detail.equipped) }, "|")
     if key == lastKey and GetTime() - lastTime < 1 then
         return lastLines
     end
-    local lines = {
-        { left = L["This item"], right = FormatNumber(detail.score) .. " pts" },
-    }
-    local anyWorn = false
-    for _, worn in ipairs(detail.worn) do
-        if worn[1] then
-            anyWorn = true
-            lines[#lines + 1] = {
-                left = L["Worn: %s"]:format(Suffix.WornName(worn[1]) or "?"),
-                right = FormatNumber(Score(worn[1], worn[2])) .. " pts",
-            }
+    local lines = {}
+    if not detail.equipped then
+        lines[1] = { left = L["This item"], right = FormatNumber(detail.score) .. " pts" }
+        local anyWorn = false
+        for _, worn in ipairs(detail.worn) do
+            if worn[1] then
+                anyWorn = true
+                lines[#lines + 1] = {
+                    left = L["Worn: %s"]:format(Suffix.WornName(worn[1]) or "?"),
+                    right = FormatNumber(Score(worn[1], worn[2])) .. " pts",
+                }
+            end
         end
-    end
-    if not anyWorn then
-        lines[#lines + 1] = { left = L["Worn: nothing"], right = "0 pts" }
+        if not anyWorn then
+            lines[#lines + 1] = { left = L["Worn: nothing"], right = "0 pts" }
+        end
+        if detail.replacesTwoHand then
+            lines[#lines + 1] = { left = L["It takes off your two-hander: the one-hander to add is not counted."] }
+        end
     end
     local rows, _, total = StatDiffRows(detail, true)
     if rows then
-        lines[#lines + 1] = { left = L["Difference (stat × its weight for your spec):"] }
+        if #rows > 0 then
+            lines[#lines + 1] = { left = detail.equipped and L["Its points (stat × its weight for your spec):"]
+                or L["Difference (stat × its weight for your spec):"] }
+        elseif detail.equipped and math.abs(gain - total) < 0.05 then
+            lines[#lines + 1] = { left = L["No stat that Gear Autopilot counts."] }
+        end
         for _, row in ipairs(rows) do
             lines[#lines + 1] = row
         end
@@ -5373,8 +5430,9 @@ local function DetailLines(gain, detail)
 end
 
 -- Une ligne rouge (mauvaise classe, type d'armure ou d'arme non maîtrisé...)
--- veut dire que le joueur ne peut pas porter l'objet. Le niveau requis ne
--- compte pas : l'objet reste un objectif pour plus tard.
+-- veut souvent dire que le joueur ne peut pas porter l'objet : l'info-bulle le
+-- signale à côté de la comparaison. Le niveau requis ne compte pas : l'objet
+-- reste un objectif pour plus tard.
 local LEVEL_PATTERN
 if type(ITEM_MIN_LEVEL) == "string" then
     LEVEL_PATTERN = "^" .. ITEM_MIN_LEVEL:gsub("[%(%)%.%+%-%*%?%[%]%^%$]", "%%%0"):gsub("%%d", "%%d+") .. "$"
@@ -5408,7 +5466,7 @@ local function TooltipSaysUnusable(tooltip)
     return false
 end
 
-local function AddGainLine(tooltip, link)
+local function AddGainLine(tooltip, link, guid)
     if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then
         return
     end
@@ -5425,13 +5483,17 @@ local function AddGainLine(tooltip, link)
     if result and tonumber(link:match("item:(%d+)")) == result.entry.itemId then
         link = result.targetLink
     end
-    local gain, detail = GainForLink(link)
-    if not gain or TooltipSaysUnusable(tooltip) then
+    local gain, detail = GainForLink(link, WornSlot(link, guid))
+    if not gain then
         return
     end
+    -- Lu avant d'ajouter nos lignes, dont certaines sont rouges.
+    local unusable = not detail.equipped and TooltipSaysUnusable(tooltip)
     tooltip.gearAutopilotDone = true
     local text
-    if gain > 0.05 then
+    if detail.equipped then
+        text = "|cffffffff" .. L["equipped: %s pts"]:format(FormatNumber(gain)) .. "|r"
+    elseif gain > 0.05 then
         text = "|cff20ff20+" .. FormatNumber(gain) .. " pts|r"
     elseif gain < -0.05 then
         text = "|cffff4040-" .. FormatNumber(-gain) .. " pts|r"
@@ -5439,6 +5501,9 @@ local function AddGainLine(tooltip, link)
         text = "|cffaaaaaa0 pts|r"
     end
     tooltip:AddDoubleLine("|cff33ff99Gear Autopilot|r", text)
+    if unusable then
+        tooltip:AddLine("  " .. L["You may not be able to use it: see the red text above."], 1, 0.5, 0.25)
+    end
     if DB().tooltipDetail then
         for _, line in ipairs(DetailLines(gain, detail)) do
             if line.right then
@@ -5469,7 +5534,7 @@ local function HookTooltips()
                 local _, itemLink = tooltip:GetItem()
                 link = itemLink
             end
-            AddGainLine(tooltip, link)
+            AddGainLine(tooltip, link, type(data) == "table" and data.guid or nil)
         end)
         return
     end
@@ -5991,15 +6056,15 @@ local function BuildOptionsPanel()
             DB().notify = on
         end))
     local tooltip = Add(OptionBox(panel, alerts.note, -10,
-        L["Gain in item tooltips"],
-        L["The points you would gain by equipping the item you hover, negative if you would lose some."],
+        L["Points in item tooltips"],
+        L["Item you don't wear: the points you would gain or lose by equipping it. Item you wear: its points."],
         function() return DB().tooltip end,
         function(on)
             DB().tooltip = on
         end))
     local detail = Add(OptionBox(panel, tooltip.note, -10,
-        L["Show how the gain is calculated"],
-        L["Under the gain in item tooltips: the points of both items, then each stat gained or lost. Needs the box above."],
+        L["Show how the points are calculated"],
+        L["Under the points in item tooltips: the points of each stat, and of the item you wear when comparing. Needs the box above."],
         function() return DB().tooltipDetail end,
         function(on)
             DB().tooltipDetail = on

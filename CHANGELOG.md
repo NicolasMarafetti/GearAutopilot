@@ -11,6 +11,13 @@
 - Attack power against some creatures ("+9 Attack Power against Humanoids") now counts for a third of attack power with every spec, like in GearQuest. Before, it only counted with custom specs.
 - **The random suffix of the item you wear counts again.** Forever stores the suffix ("of Strength") in a new place in the item link, and Gear Autopilot only looked at the old one: Righteous Spaulders of Strength counted as if it had no stats, so Kaylari Shoulders showed its full "+11 Strength" as a gain. The same goes for items with a suffix you hover, in your bags or elsewhere.
 - **Items with a random suffix are suggested with the stats of their suffix.** GearQuest has no number for about two suffixes out of three; when it could not find one, Gear Autopilot counted the item without its suffix, so it was almost never suggested. The stats now come from GearQuest's catalogue, by the name of the suffix ("of the Bear"), at the top of the range like in GearQuest.
+- **Item tooltips now show points on every piece of gear.** Before, nothing showed for an item you wear, or when the game's tooltip had red text.
+  - **Item you wear**: its points for your spec, then each stat with its weight. An item without any counted stat, like Carrot on a Stick, shows 0 pts and says so.
+  - **Item you don't wear**: the comparison with what you wear, as before. If the game's tooltip has red text (wrong class, armor type...), a line warns you that you may not be able to use it.
+  - A shield or off-hand is now compared too when you wear a two-hander.
+  - Shirts, tabards, bags and ammo have no points: nothing shows for them.
+- The settings are the same two boxes in Esc > Options > AddOns > Gear Autopilot, renamed "Points in item tooltips" and "Show how the points are calculated".
+- Fixed: with dual wield and a two-hander equipped, the tooltip of a one-hander compared it to an empty left hand, so it showed all its points as a gain.
 
 ## 0.7.0
 

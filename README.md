@@ -11,7 +11,7 @@ GearQuest Forever tells you the best item for each slot. Gear Autopilot goes one
 - ◀ ▶ to browse the next upgrades, ranked by gain
 - **Track**, **Remove** and **Open in GearQuest** buttons
 - **Alerts**: when your main objective changes, a chat message and a glowing minimap icon
-- **Item tooltips**: the points you would gain (or lose, in red) by equipping any item you hover, with the calculation: the points of both items, then each stat and its weight
+- **Item tooltips**: hover any piece of gear. If you don't wear it: the points you would gain (or lose, in red) by equipping it. If you wear it: its points. Both come with the calculation, stat by stat
 - Minimap icon (LibDBIcon supported) and a LibDataBroker feed for info bars
 - Follows GearQuest's Active list: items you removed in GearQuest are skipped
 - Rings, trinkets and dual-wield weapons: each of the two places gets its own objective
@@ -34,7 +34,7 @@ Item stats are read in GearQuest's own catalogue ("GearQuest Forever: Item Stats
 Esc > Options > AddOns > Gear Autopilot, or the **Options** button at the top left of the window:
 
 - Hide too hard quests outside dungeons (on by default)
-- Upgrade alerts, gain in item tooltips, show how the gain is calculated, minimap icon
+- Upgrade alerts, points in item tooltips, show how the points are calculated, minimap icon
 - Open the window, choose my professions, put the window back in the middle
 - Give my feedback or report a bug (also the speech bubble at the top of the window)
 

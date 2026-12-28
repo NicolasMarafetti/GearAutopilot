@@ -2913,6 +2913,94 @@ function Journal.Open(info)
     end
     Print(L["Dungeon Journal couldn't open this dungeon."])
 end
+
+-- La route des quêtes du journal (le bouton en forme de flèche de sa page
+-- Quêtes) : sa flèche mène de quête en quête, puis au donjon.
+-- Les ailes d'un même donjon (Hache-Tripes) partent ensemble.
+local function Wings(fdj, key)
+    local wings = type(fdj.ROUTE_WINGS) == "table" and fdj.ROUTE_WINGS[key]
+    return type(wings) == "table" and wings or { key }
+end
+
+local function RouteIsOn(fdj, key)
+    for _, wing in ipairs(Wings(fdj, key)) do
+        if Safe(fdj.IsRouteOn, wing) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Vrai si cette étape de la route attend l'entrée dans le donjon.
+local function AfterEntrance(task, byId, seen)
+    for id in pairs(type(task.after) == "table" and task.after or {}) do
+        if id == "entrance" then
+            return true
+        end
+        if byId[id] and not seen[id] then
+            seen[id] = true
+            if AfterEntrance(byId[id], byId, seen) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- La route d'un donjon : { on = en cours, quests = noms des quêtes à prendre
+-- avant d'y entrer }. nil s'il n'y a rien à proposer : pas de route en cours
+-- et aucune quête à prendre (déjà prises, faites, niveau ou réputation trop
+-- bas), ou journal trop ancien. Le tri est fait par le journal lui-même.
+function Journal.Route(key)
+    local fdj = FDJ()
+    if not (fdj and type(fdj.ToggleRoute) == "function" and type(fdj.IsRouteOn) == "function"
+        and type(fdj.RouteTasks) == "function" and type(fdj.ROUTE_DUNGEONS) == "table") then
+        return nil
+    end
+    local quests, seenQuests = {}, {}
+    local faction = UnitFactionGroup("player")
+    for _, wing in ipairs(Wings(fdj, key)) do
+        local sides = fdj.ROUTE_DUNGEONS[wing]
+        local tasks = type(sides) == "table" and sides[faction] and Safe(fdj.RouteTasks, wing)
+        if type(tasks) == "table" then
+            local byId = {}
+            for _, task in ipairs(tasks) do
+                byId[task.id] = task
+            end
+            for _, task in ipairs(tasks) do
+                if type(task.id) == "string" and task.id:find("^take:") and not seenQuests[task.id]
+                    and not task.repLate and not AfterEntrance(task, byId, {}) then
+                    seenQuests[task.id] = true
+                    quests[#quests + 1] = type(task.title) == "string" and task.title or "?"
+                end
+            end
+        end
+    end
+    local on = RouteIsOn(fdj, key)
+    if not on and #quests == 0 then
+        return nil
+    end
+    return { on = on, quests = quests }
+end
+
+-- Lance ou arrête la route, comme le bouton du journal (il peut d'abord poser
+-- une question : quêtes de trop haut niveau, suite à inclure ou non).
+function Journal.ToggleRoute(key)
+    local fdj = FDJ()
+    if not (fdj and pcall(fdj.ToggleRoute, key)) then
+        Print(L["Dungeon Journal couldn't start this route."])
+    end
+end
+
+-- Prévient quand une route commence ou s'arrête, d'ici ou depuis le journal.
+function Journal.OnRouteChange(callback)
+    local fdj = FDJ()
+    for _, name in ipairs({ "StartRoute", "StopRoute", "ToggleQuestTracking" }) do
+        if fdj and type(fdj[name]) == "function" then
+            hooksecurefunc(fdj, name, callback)
+        end
+    end
+end
 end
 
 local function NpcName(id)
@@ -4546,6 +4634,44 @@ local function BuildUI()
         GameTooltip:Hide()
     end)
 
+    -- Route des quêtes du donjon : seulement s'il reste une quête à prendre.
+    frame.routeBtn = CreateFrame("Button", "GearAutopilotRouteButton", child, "UIPanelButtonTemplate")
+    frame.routeBtn:SetSize(210, 22)
+    frame.routeBtn:SetPoint("TOPLEFT", frame.dungeonBody, "BOTTOMLEFT", 0, -8)
+    frame.routeBtn:SetScript("OnClick", function(self)
+        GameTooltip:Hide()
+        if self.key then
+            ns.Journal.ToggleRoute(self.key)
+        end
+    end)
+    frame.routeBtn:SetScript("OnEnter", function(self)
+        local route = self.route
+        if not route then
+            return
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        if route.on then
+            GameTooltip:SetText(L["Stop the quest route"])
+            GameTooltip:AddLine(L["Dungeon Journal's arrow stops guiding you."], 1, 1, 1, true)
+        else
+            GameTooltip:SetText(L["Start the quest route"])
+            GameTooltip:AddLine(L["Dungeon Journal's arrow guides you to pick up the quests of this dungeon before you go in. It replaces the route in progress, if any."], 1, 1, 1, true)
+        end
+        if #route.quests > 0 then
+            GameTooltip:AddLine(L["Quests to pick up:"], 1, 0.82, 0)
+            for _, name in ipairs(route.quests) do
+                GameTooltip:AddLine("- " .. name, 1, 1, 1, true)
+            end
+        end
+        GameTooltip:Show()
+    end)
+    frame.routeBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    ns.Journal.OnRouteChange(function()
+        C_Timer.After(0, Render)
+    end)
+
     frame.rewardHeader = CreateHeader(child, L["REWARD"])
     frame.rewardHeader:SetPoint("TOPLEFT", frame.descBody, "BOTTOMLEFT", 0, -14)
     frame.reward = CreateRewardButton(child)
@@ -4630,7 +4756,7 @@ local function SetDetailShown(frame, shown)
     if not shown then
         frame.whyHeader:Hide()
         frame.whyBody:Hide()
-        for _, key in ipairs({ "nowHeader", "nowBody", "arrowBtn", "mapBtn", "pathHeader", "pathBody", "dungeonHeader", "dungeonBody", "placeBtn", "journalBtn" }) do
+        for _, key in ipairs({ "nowHeader", "nowBody", "arrowBtn", "mapBtn", "pathHeader", "pathBody", "dungeonHeader", "dungeonBody", "placeBtn", "journalBtn", "routeBtn" }) do
             frame[key]:Hide()
         end
     end
@@ -4819,8 +4945,14 @@ Render = function()
     frame.placeBtn:SetShown(journal ~= nil and ns.Journal.Entrance(journal.key) ~= nil)
     frame.placeBtn.info, frame.journalBtn.info = journal, journal
     frame.dungeonBody:SetText(journal and table.concat(ns.Journal.Lines(journal), "\n") or "")
+    local route = journal and ns.Journal.Route(journal.key)
+    frame.routeBtn.key, frame.routeBtn.route = journal and journal.key, route
+    frame.routeBtn:SetShown(route ~= nil)
+    if route then
+        frame.routeBtn:SetText(route.on and L["Stop the quest route"] or L["Start the quest route (%d)"]:format(#route.quests))
+    end
     frame.rewardHeader:ClearAllPoints()
-    frame.rewardHeader:SetPoint("TOPLEFT", journal and frame.dungeonBody or frame.descBody, "BOTTOMLEFT", 0, -14)
+    frame.rewardHeader:SetPoint("TOPLEFT", route and frame.routeBtn or journal and frame.dungeonBody or frame.descBody, "BOTTOMLEFT", 0, -14)
 
     -- Récompense : icône + nom, bordure à la couleur de la qualité.
     local reward = frame.reward

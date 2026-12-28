@@ -194,6 +194,13 @@ translations.frFR = {
     ["Dungeon Journal doesn't know where this dungeon is."] = "Dungeon Journal ne sait pas où est ce donjon.",
     ["Dungeon Journal couldn't show this place."] = "Dungeon Journal n'a pas pu montrer ce lieu.",
     ["Dungeon Journal couldn't open this dungeon."] = "Dungeon Journal n'a pas pu ouvrir ce donjon.",
+    ["Start the quest route"] = "Lancer la route des quêtes",
+    ["Start the quest route (%d)"] = "Lancer la route des quêtes (%d)",
+    ["Stop the quest route"] = "Arrêter la route des quêtes",
+    ["Dungeon Journal's arrow guides you to pick up the quests of this dungeon before you go in. It replaces the route in progress, if any."] = "La flèche de Dungeon Journal te guide pour prendre les quêtes de ce donjon avant d'y entrer. Elle remplace la route en cours, s'il y en a une.",
+    ["Dungeon Journal's arrow stops guiding you."] = "La flèche de Dungeon Journal arrête de te guider.",
+    ["Quests to pick up:"] = "Quêtes à prendre :",
+    ["Dungeon Journal couldn't start this route."] = "Dungeon Journal n'a pas pu lancer cette route.",
 
     -- Icône de la minimap
     ["Objective: %s (+%s pts)"] = "Objectif : %s (+%s pts)",

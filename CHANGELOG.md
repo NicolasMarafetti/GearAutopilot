@@ -1,5 +1,13 @@
 # Gear Autopilot
 
+## 0.8.0
+
+- **Start a dungeon's quest route from the window.** When your objective comes from a dungeon and you still have at least one of its quests to pick up, the DUNGEON part has a new button, **Start the quest route**. It starts the route of Dungeon Journal: its arrow leads you to each quest, then to the dungeon.
+  - The button shows how many quests there are to pick up; hover it to see their names.
+  - While the route is on, the same button stops it. Dungeon Journal follows one route at a time: starting a new one replaces the other.
+  - No button when there is nothing to pick up before going in: quests already taken or done, or your level or reputation is too low.
+  - Needs a recent Forever Dungeon Journal.
+
 ## 0.7.1
 
 - **Armor type no longer changes the points.** GearQuest counts the stats of lighter armor for less (cloth × 0.18 and mail × 0.55 for a Protection paladin), and Gear Autopilot did the same: Mastrogonde's Sinister Gown (cloth) against Splintsteel Armor (mail) could show "+5 Spirit" and "-0.2 pts". Now a stat is worth the same on cloth, leather, mail and plate. The armor value itself still counts, with its own weight. Points can therefore differ from GearQuest's.

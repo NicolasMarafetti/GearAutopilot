@@ -1,5 +1,43 @@
 # Gear Autopilot
 
+## 1.0.0
+
+**The biggest update so far.** Gear Autopilot no longer shows only your next upgrade: it gives you the whole path to your best gear, fastest steps first, in a brand new window. Purchases, enchantments, dungeons, raids, PvP, quests, reputations and crafting are all compared in points per hour.
+
+- **A brand new window**, larger and in two parts.
+  - On the left, **your whole path**: one line per step, with the color and icon of its type (purchase, enchantment, dungeon, raid, battleground, quest, reputation, crafting, rare monster, vendor), its gain and its time. Click a step to see it.
+  - On the right, **the step you picked**: what it is, then four figures (gain, time, points per hour, and what matters for this type: the gold you are missing, the drop chance, the marks, the quests left...), then what to do, in order.
+  - The main action is always in the same place, in gold: search at the auction house, start the dungeon's quest route, or follow the arrow.
+  - What you gain and what you lose are side by side.
+  - The add-on asks for the prices and times it is missing in an orange card at the top left. Your final gear, with its progress, is at the bottom left.
+- **The best objective is now the one that gives the most points per hour.** Until now, Gear Autopilot suggested the item with the biggest gain, even if it took 15 hours to get. It now estimates the time each item takes, and puts first what improves your gear the fastest.
+  - **Every useful item of GearQuest's lists counts**, not only the first ones of each slot. Your GearQuest filters, removed items, professions and level still apply.
+  - **A dungeon or raid is one objective**, with all its useful items added up: gain × drop chance × your share of the loot, divided by the duration of a run. Click an item in the list to see its details. Wings (Dire Maul, Scarlet Monastery, Stratholme, Blackrock Spire) are separate.
+  - **Purchases**: the price in TradeSkillMaster divided by the gold you earn per hour. The window asks for this figure the first time you open it.
+  - **Crafted items that nobody sells, or that bind when picked up,** count the way to make them yourself, if you have the profession: the reputation asked by the pattern, the price of the pattern, then the materials. Without the profession, they count the average sale price in your region (TradeSkillMaster).
+  - **Reputation and PvP vendors**: the reputation, marks and honor you still need, with the battleground to play, this week's bonus honor and a short tip for each. Items above your PvP rank are not suggested. After 3 matches, your own results replace the averages.
+  - **A dungeon's quests come first.** When the objective is a dungeon, the first thing in the window is the button that starts the quest route of Dungeon Journal, as long as something is left to do before you go in. It no longer depends on the item selected in the list.
+  - **Quests**: 15 minutes for each quest left outside dungeons. A dungeon quest reward counts in full for its dungeon. The epics made by Malyfous Darkhammer and Jeziba count everything they ask for: the runs to gather the materials, the price of the others and the gold to pay.
+  - The new TIME part of the window shows the steps, the time of each, how reliable the estimate is, and the next objective.
+- **The shortest path to your final gear.** The destination is the best item of each slot. A lesser item is only suggested if it gets you there sooner: more points mean faster fights (1% more points = 1% faster fights), and the time saved until the next item of that slot must be longer than the time spent getting it. No more leggings at 6, then 8, then 10 gold; and no 500-hour weapon as your first objective either.
+  - The objectives follow each other: each one is calculated as if you already had the previous ones.
+- **Enchantments, armor kits and arcanums** are now objectives too, at their rank in points per hour, with GearQuest's points for each effect. The window lists the materials (click one to search for it at the auction house) and what to ask an enchanter. The tip counts for 20% of the price of the materials.
+  - On an item you will replace, an enchantment is only suggested if it saves you more time than it costs before that. On an item you keep, the best one is part of your final gear. A cheap one may come first while you save for the best.
+  - Only the difference with what is already on your item counts. An enchantment the add-on can't read is left alone. Items are still compared without their enchantments.
+  - Formulas that trainers don't teach are marked as rare: the add-on can't know if an enchanter has them. Oils, stones and potions are not included.
+- **Items you already have.** A useful item waiting in your bags or your bank is now a step of its own, usually the first one, with an **Equip** button when it is in your bags. No more advice to buy something you already own.
+- **Your next levels count.** The add-on estimates the play time left before each level, from your level, your experience bar and the time real players needed (median measured by Icy Veins). Items of the next three levels are listed with the time left, and the final gear is the one of level 60. At 90% of a level, it may tell you to wait for the next one instead of buying now.
+- **Enhancement shaman: weapons no longer count too much.** 14 attack power give 1 DPS, but GearQuest gives 18 points to 1 weapon DPS and only 7.7 to 14 attack power. Gear Autopilot now uses 7.7 for both, also for damage procs and weapon damage enchantments. A weight you set yourself in a GearQuest custom spec is kept, and the correction has no effect once GearQuest changes its own.
+- **Raids are once a week.** The points per hour of a raid only count its loot and its duration, but the steps before a raid item are chosen for all the weeks you will wait for it. New setting: the hours you play per week (20 by default).
+- **Gold to spend**, below the gold per hour: the gold this character carries, or the amount you enter if another character pays. What you spend is deducted. It is shared between your slots, and what a slot doesn't use goes to the others. The window tells you if you can buy the item now, or how much gold is missing. The time of a purchase is always its price divided by your gold per hour.
+- **Your final gear**: the window shows how close you are to the best items of every slot. "See" lists them, with the time each one takes.
+- **Items without a time estimate come first**, above the best objective, all of them. "Report to the developer" opens the feedback window with their list already written, so their time can be added. For an item with a random suffix, the window asks for its price at the auction house, because price add-ons only know one price for all suffixes. The price you enter is kept 7 days. "Not for sale" sets the item aside for 24 hours.
+- **Real dungeon durations** with Forever Dungeon Journal: the median of your finished runs, shared by all your characters, plus 10 minutes to form the group.
+- **Missing add-ons**: at login, a window lists the recommended add-ons you don't have and what each one brings. "Don't remind me again" hides it for the whole account.
+- New settings in Esc > Options > AddOns > Gear Autopilot: gold per hour, share of the loot, dungeons done alone, default durations, battleground with bonus honor, reminder of missing add-ons. The panel now scrolls.
+- "Why not GearQuest's #1?" is replaced by "Better, but slower": the items worth more points for the same slot, with their time.
+- **Nothing is calculated when you log in or reload.** The first estimate starts when you open the window, with a loading message, and runs in small pieces so the game stays smooth. Later, with the window closed, nothing runs in combat, in dungeons or in raids.
+
 ## 0.8.0
 
 - **Start a dungeon's quest route from the window.** When your objective comes from a dungeon and you still have at least one of its quests to pick up, the DUNGEON part has a new button, **Start the quest route**. It starts the route of Dungeon Journal: its arrow leads you to each quest, then to the dungeon.

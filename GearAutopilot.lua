@@ -10,24 +10,12 @@
 local ADDON_NAME, ns = ...
 local L = ns.L
 
-local TESTED_GQ_VERSION = "1.4.8"
+local TESTED_GQ_VERSION = "1.6.0"
 local MAX_RETRIES = 6
 local MAX_INFO_REFRESHES = 10
 
--- Apparence reprise de GearQuest (Log.lua).
-local GQ_PATH = "Interface\\AddOns\\GearQuestForever\\"
-local PARCHMENT_TEXTURE = GQ_PATH .. "Textures\\GQ-Parchment.png"
 local LOGO_TEXTURE = "Interface\\AddOns\\GearAutopilot\\Logo.png"
-local METAL_EDGE = "Interface\\Tooltips\\UI-Tooltip-Border"
-local GOLD = { 0.90, 0.75, 0.28 }
-local PANEL_BG = { 0.14, 0.10, 0.06, 1 }
-local TITLE_FONTS = { "QuestTitleFont", "QuestFont_Super_Huge", "QuestFont_Huge", "QuestFont_Large" }
-local HEADER_FONTS = { "QuestTitleFont", "QuestFont_Large", "QuestFont" }
-local BODY_FONTS = { "QuestFont", "QuestFontNormalSmall", "QuestFont_Large" }
-local REWARD_ICON_SIZE = 44
-
-local FRAME_WIDTH = 420
-local FRAME_HEIGHT = 540
+local GOLD = { 0.945, 0.79, 0.43 }
 
 local getItemStats = (C_Item and C_Item.GetItemStats) or GetItemStats
 local getItemInfoInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
@@ -460,6 +448,11 @@ ns.procText = {}
 
 local scanner
 local function TooltipExtras(link)
+    -- Premier tri (ns.QuickScore) : les stats du catalogue suffisent, sans
+    -- faire charger au jeu l'info-bulle de centaines d'objets.
+    if ns.noTooltip then
+        return {}
+    end
     if not scanner then
         scanner = CreateFrame("GameTooltip", "GearAutopilotScanTooltip", UIParent, "GameTooltipTemplate")
     end
@@ -514,6 +507,13 @@ end
 -- Gardés jusqu'au prochain calcul complet (spé ou niveau changés).
 local weightsCache
 
+-- GearQuest 1.6.0 surestime l'arme de ces spés : pour l'Amélioration, 1 DPS
+-- d'arme y vaut 18 points, alors que les 14 de puissance d'attaque qui donnent
+-- 1 DPS n'en valent que 7,7. On ne dépasse donc pas 14 x la puissance d'attaque.
+-- Les effets qui font des dégâts et les enchantements de dégâts suivent, car ils
+-- se comptent avec ce même poids. Sans effet dès que GearQuest sera corrigé.
+local WEAPON_CAP = { SHAMAN = { enhancement = true } }
+
 local function SpecWeights()
     if weightsCache then
         return weightsCache
@@ -553,10 +553,16 @@ local function SpecWeights()
                 result.speed = row.speedWeight or 0
             end
         end
+        -- Un poids que le joueur a réglé lui-même dans GearQuest reste le sien.
+        local own = type(custom) == "table" and type(custom.overrides) == "table" and custom.overrides.dpsWeight
+        if not own and WEAPON_CAP[classFile] and WEAPON_CAP[classFile][result.base] then
+            result.dps = math.min(result.dps, 14 * (result.weights.ap or 0))
+        end
     end
     weightsCache = result
     return result
 end
+ns.SpecWeights = SpecWeights
 
 ---------------------------------------------------------------------------
 -- Catalogue de GearQuest : la ligne de stats de chaque objet de ses listes
@@ -768,7 +774,10 @@ local function CatalogEntries(link)
 
     local itemId = tonumber(link:match("item:(%d+)"))
     local row = Catalog.Row(itemId)
-    local extras, plus = TooltipExtras(link)
+    -- Sans l'enchantement posé : on compare les objets seuls (Enchants.lua
+    -- compte les enchantements à part).
+    local bare = link:gsub("(item:%d+:)%d+", "%1", 1)
+    local extras, plus = TooltipExtras(bare)
     if row then
         for key, value in pairs(row) do
             if type(value) == "number" and value ~= 0 and not Catalog.SKIP[key] then
@@ -785,7 +794,7 @@ local function CatalogEntries(link)
                 end
             end
         elseif Catalog.HasSuffix(link) then
-            local delta = Catalog.SuffixStats(link, itemId)
+            local delta = Catalog.SuffixStats(bare, itemId)
             local counted = false
             for apiKey in pairs(delta) do
                 counted = counted or CatalogKey(apiKey) ~= "armor"
@@ -813,7 +822,7 @@ local function CatalogEntries(link)
             byKey.heal.source, byKey.damageDone.source = "spellPower", "spellPower"
         end
     elseif getItemStats then
-        local ok, stats = pcall(getItemStats, link)
+        local ok, stats = pcall(getItemStats, bare)
         if ok and type(stats) == "table" then
             addGame(Suffix.Fill(link, stats))
         end
@@ -1008,6 +1017,55 @@ local function Score(link, slotName)
     return score
 end
 
+-- Le score d'un objet des listes de GearQuest, sans attendre que le jeu l'ait
+-- chargé et sans lire son info-bulle : avec des centaines d'objets à comparer,
+-- le jeu ralentirait. Sert à trier (Hours.lua) ; le score complet suit pour
+-- les meilleurs. Gardé tant que les poids de la spé ne changent pas.
+do
+local quickCache, quickKey = {}, nil
+
+local function WeightsKey()
+    local spec = SpecWeights()
+    local parts = { tostring(spec.classFile), tostring(spec.dps), tostring(spec.dpsRanged), tostring(spec.speed),
+        tostring(GQCall(nil, "GetEffectiveLevel")) }
+    for key, weight in pairs(spec.weights) do
+        parts[#parts + 1] = key .. "=" .. tostring(weight)
+    end
+    table.sort(parts)
+    return table.concat(parts, ",")
+end
+
+function ns.QuickScoreReset()
+    local key = WeightsKey()
+    if key ~= quickKey then
+        quickCache, quickKey = {}, key
+    end
+end
+
+function ns.QuickScore(link, slotName)
+    local key = slotName .. "|" .. link
+    local score = quickCache[key]
+    if score then
+        return score
+    end
+    local itemId = tonumber(link:match("item:(%d+)"))
+    if not Catalog.Row(itemId) then
+        -- Absent du catalogue : les stats du jeu, quand l'objet est chargé.
+        return Score(link, slotName)
+    end
+    ns.noTooltip = true
+    local ok, value = pcall(CatalogScore, link, slotName, itemId)
+    ns.noTooltip = nil
+    if not ok then
+        NoteError("QuickScore", value)
+        value = nil
+    end
+    score = value or 0
+    quickCache[key] = score
+    return score
+end
+end
+
 local function IsTwoHand(itemIdOrLink)
     if not itemIdOrLink or not getItemInfoInstant then
         return false
@@ -1120,33 +1178,6 @@ end
 
 local function IsRemoved(entry)
     return GQCall("Log", "IsHuntRemoved", entry) == true
-end
-
--- Les pièces d'armure. GearQuest y compte moins les stats des armures
--- légères, Gear Autopilot non (voir ItemParts) : on ne prend donc pas son
--- premier objet, on compare les ARMOR_DEPTH premiers avec nos points.
-ns.ARMOR_SLOTS = {
-    Head = true, Shoulder = true, Chest = true, Wrist = true,
-    Hands = true, Waist = true, Legs = true, Feet = true,
-}
-ns.ARMOR_DEPTH = 10
-
--- La liste complète de GearQuest pour une pièce d'armure, dans son ordre. Pas
--- la liste "Active" : avec "cacher les rangs inférieurs", elle s'arrête à
--- l'objet porté. Les objets suivis qui n'y sont pas viennent à la fin.
-function ns.ArmorEntries(slotName)
-    local entries, seen = {}, {}
-    local ranked = GQCall("Log", "GetSlotRankList", slotName)
-    for _, list in ipairs({ type(ranked) == "table" and ranked or {}, SlotEntries(slotName) }) do
-        for _, entry in ipairs(list) do
-            local key = entry.id or entry
-            if not seen[key] then
-                seen[key] = true
-                entries[#entries + 1] = entry
-            end
-        end
-    end
-    return entries
 end
 
 -- Caché par les filtres du joueur dans GearQuest, ou déjà obtenu : les mêmes
@@ -1656,713 +1687,6 @@ local function HandsFor(itemId)
     return {}
 end
 
--- Emplacements à deux places (anneaux, bijoux, et armes pour qui en porte
--- deux) : parmi les premiers objets de la liste GearQuest, chaque place va à
--- l'objet qui y rapporte le plus. Chaque place peut donc donner son propre
--- objectif.
-local MULTI_PLACE_DEPTH = 6
-
-local function EvaluateMultiPlace(list, places, fits, results)
-    local pending = false
-    for _, place in ipairs(places) do
-        place.link = GetInventoryItemLink("player", place.inv)
-        place.score = Score(place.link, place.scoreSlot)
-        place.free = true
-    end
-    local allInv = {}
-    for _, place in ipairs(places) do
-        allInv[#allInv + 1] = place.inv
-    end
-
-    -- 1) Les premiers objets de GearQuest, dans son ordre. Pour chaque objet
-    -- écarté, on note pourquoi (voir SkippedLines).
-    local single = {}
-    local candidates = {}
-    local twoHand
-    local looked = 0
-    local notes = {}
-    local function note(rank, entry, reason, a, b)
-        notes[#notes + 1] = { rank = rank, entry = entry, reason = reason, a = a, b = b }
-    end
-    for rank, entry in ipairs(list) do
-        if looked >= MULTI_PLACE_DEPTH then
-            break
-        end
-        if entry.itemId then
-            local chainLevel, chainQuest = ChainTooHigh(entry)
-            local craftProf = not chainLevel and Prof.ForeignBoPCraft(entry, Prof.current)
-            local wearProf = not chainLevel and not craftProf
-                and Prof.ForeignWearSkill(entry, Prof.current, Prof.learned)
-            if IsRemoved(entry) then
-                note(rank, entry, "removed")
-            elseif chainLevel then
-                note(rank, entry, "chain", chainLevel, chainQuest)
-            elseif craftProf then
-                note(rank, entry, "craftBoP", craftProf)
-            elseif wearProf then
-                note(rank, entry, "wearSkill", wearProf)
-            elseif ns.HardOutdoorQuest(entry) then
-                note(rank, entry, "hardQuest", ns.HardOutdoorQuest(entry))
-            elseif IsWorn(entry, allInv) then
-                note(rank, entry, "worn")
-            else
-                looked = looked + 1
-                local targetLink = TargetLink(entry)
-                if not IsCached(entry.itemId) and Score(targetLink, places[1].scoreSlot) <= 0 then
-                    pending = true
-                    note(rank, entry, "loading")
-                else
-                    local allowed = fits(entry)
-                    if allowed.two then
-                        -- 2) Première arme à deux mains : on la garde de côté.
-                        if not twoHand and places[2] then
-                            local rawGain = Score(targetLink, "MainHand") - places[1].score - places[2].score
-                            twoHand = {
-                                slotName = "MainHand",
-                                entry = entry,
-                                rank = rank,
-                                targetLink = targetLink,
-                                baseLinks = { places[1].link, places[2].link },
-                                gain = ns.ExpectedGain(rawGain, entry),
-                                rawGain = rawGain,
-                            }
-                        else
-                            note(rank, entry, "twoHandAbove")
-                        end
-                    else
-                        candidates[#candidates + 1] = {
-                            rank = rank, entry = entry, targetLink = targetLink, allowed = allowed,
-                        }
-                    end
-                end
-            end
-        end
-    end
-
-    -- Les places vont aux plus gros gains parmi ces candidats, pas seulement
-    -- dans l'ordre de GearQuest : son classement peut se tromper (Cleansed
-    -- Vilebranch Icon : une ligne de stats manque dans son catalogue). À gain
-    -- égal, le mieux classé dans GearQuest passe devant.
-    -- Un objet de boss rare compte pour un dixième (ns.RareBossOdds).
-    local function GainAt(cand, place)
-        return ns.ExpectedGain(Score(cand.targetLink, place.scoreSlot) - place.score, cand.entry)
-    end
-    while true do
-        local bestCand, bestPlace, bestGain
-        for _, cand in ipairs(candidates) do
-            if not cand.placed then
-                for _, place in ipairs(places) do
-                    if place.free and cand.allowed[place.inv] then
-                        local gain = GainAt(cand, place)
-                        if not bestGain or gain > bestGain then
-                            bestCand, bestPlace, bestGain = cand, place, gain
-                        end
-                    end
-                end
-            end
-        end
-        if not bestCand or bestGain <= 0.05 then
-            break
-        end
-        bestPlace.free = false
-        bestCand.placed = true
-        single[#single + 1] = {
-            slotName = bestPlace.label,
-            entry = bestCand.entry,
-            rank = bestCand.rank,
-            targetLink = bestCand.targetLink,
-            baseLinks = { bestPlace.link },
-            gain = bestGain,
-            rawGain = Score(bestCand.targetLink, bestPlace.scoreSlot) - bestPlace.score,
-        }
-        note(bestCand.rank, bestCand.entry, "otherPlace", bestGain)
-    end
-    -- Ceux qui n'ont pas eu de place : pourquoi.
-    for _, cand in ipairs(candidates) do
-        if not cand.placed then
-            local best, bestGain
-            for _, place in ipairs(places) do
-                if cand.allowed[place.inv] then
-                    local gain = GainAt(cand, place)
-                    if not bestGain or gain > bestGain then
-                        best, bestGain = place, gain
-                    end
-                end
-            end
-            if not best then
-                note(cand.rank, cand.entry, "noPlace")
-            elseif Score(cand.targetLink, best.scoreSlot) - best.score <= 0.05 then
-                note(cand.rank, cand.entry, "noGain", Score(cand.targetLink, best.scoreSlot), best.score)
-            else
-                note(cand.rank, cand.entry, "outscored", bestGain)
-            end
-        end
-    end
-
-    -- 3) Deux mains contre deux armes : on garde ce qui rapporte le plus au total.
-    local singleTotal = 0
-    for _, result in ipairs(single) do
-        singleTotal = singleTotal + result.gain
-    end
-    local chosen
-    if twoHand and twoHand.gain > 0.05 and twoHand.gain > singleTotal then
-        chosen = { twoHand }
-        for _, result in ipairs(single) do
-            note(result.rank, result.entry, "pairLess", singleTotal, twoHand.gain)
-        end
-    else
-        chosen = single
-        if twoHand then
-            if twoHand.gain > 0.05 then
-                note(twoHand.rank, twoHand.entry, "twoHandLess", twoHand.gain, singleTotal)
-            else
-                note(twoHand.rank, twoHand.entry, "noGain", twoHand.rawGain + places[1].score + places[2].score,
-                    places[1].score + places[2].score)
-            end
-        end
-    end
-    for _, result in ipairs(chosen) do
-        -- Une raison "pairLess" remplace "otherPlace" pour le même objet.
-        local byRank = {}
-        for _, n in ipairs(notes) do
-            if n.rank < result.rank then
-                byRank[n.rank] = n
-            end
-        end
-        local skipped = {}
-        for rank = 1, result.rank - 1 do
-            if byRank[rank] then
-                skipped[#skipped + 1] = byRank[rank]
-            end
-        end
-        result.skipped = skipped
-        results[#results + 1] = result
-    end
-    return pending
-end
-
-local function Evaluate()
-    local classFile = GQCall(nil, "GetEffectiveClass")
-    if not classFile then
-        return {}, false
-    end
-    local slots = GQCall("Data", "GetSlotsForClass", classFile) or {}
-    local results = {}
-    local pending = false
-    local dualWield = UsesDualWield()
-    Prof.learned = Prof.Learned()
-    Prof.current = Prof.Chosen() or Prof.learned
-
-    -- Trace du calcul des mains, pour "/autopilot mains" (diagnostic).
-    local handTrace = {}
-    ns.handTrace = handTrace
-    local function T(...)
-        local parts = {}
-        for i = 1, select("#", ...) do
-            local v = select(i, ...)
-            if type(v) == "number" and v ~= math.floor(v) then
-                v = string.format("%.1f", v)
-            end
-            parts[#parts + 1] = tostring(v)
-        end
-        handTrace[#handTrace + 1] = table.concat(parts, " ")
-    end
-    local function N(itemIdOrLink)
-        return tostring(itemIdOrLink and GetItemInfo(itemIdOrLink) or itemIdOrLink)
-    end
-    -- Les stats lues pour un lien (stat = valeur (points)), et les lignes
-    -- "Équipé :" de son info-bulle.
-    local function TS(link, slotName)
-        if type(link) ~= "string" then
-            return
-        end
-        local itemId = tonumber(link:match("item:(%d+)"))
-        local ok, parts = pcall(ItemParts, link, slotName, itemId)
-        local list = {}
-        if ok and type(parts) == "table" then
-            for key, part in pairs(parts) do
-                list[#list + 1] = key:gsub("^ITEM_MOD_", ""):gsub("_SHORT$", "") .. "=" .. tostring(part.value)
-                    .. "(" .. string.format("%.1f", part.points) .. ")"
-            end
-        end
-        T("      stats :", #list > 0 and table.concat(list, " ") or "aucune",
-            Suffix.byLink[link] and ("- suffixe : " .. Suffix.byLink[link]) or "")
-        local tip = _G.GearAutopilotScanTooltip
-        if tip and pcall(tip.SetHyperlink, tip, link) then
-            for i = 2, tip:NumLines() do
-                local line = _G["GearAutopilotScanTooltipTextLeft" .. i]
-                local text = line and line:GetText()
-                if type(text) == "string" and (text:find("^Équipé") or text:find("^Equip")) then
-                    T("      info-bulle :", text)
-                end
-            end
-            tip:Hide()
-        end
-    end
-    T("Classe", classFile, "- deux armes :", dualWield, "- emplacements :", table.concat(slots, ","))
-    T("Porté : main droite", N(GetInventoryItemLink("player", 16)), "/ main gauche", N(GetInventoryItemLink("player", 17)))
-    TS(GetInventoryItemLink("player", 16), "MainHand")
-    TS(GetInventoryItemLink("player", 17), "SecondaryHand")
-
-    -- Arme à deux mains, pour qui ne porte pas deux armes. GearQuest classe
-    -- une arme à une main avec la meilleure main gauche à côté (lanceurs de
-    -- sorts). Si tu portes son #1 sans cette main gauche, ses deux-mains,
-    -- classées plus bas, sont cachées de sa liste "Active" ("cacher les rangs
-    -- inférieurs") : on les cherche dans sa liste complète et on les compare
-    -- à ce que tu portes dans les deux mains. Fonction locale ici : Lua
-    -- limite le fichier à 200 variables locales.
-    local function AddTwoHandAlternative()
-        local list = GQCall("Log", "UnfilteredWeaponList")
-        if type(list) ~= "table" then
-            T("Deux-mains : liste complète de GearQuest introuvable", type(list))
-            return false
-        end
-        local mainLink = GetInventoryItemLink("player", 16)
-        local offLink = GetInventoryItemLink("player", 17)
-        if IsTwoHand(mainLink) then
-            -- Tu portes déjà une deux-mains : la liste "Active" s'en occupe.
-            T("Deux-mains : tu en portes déjà une")
-            return false
-        end
-        local canFilter = HasGQ("Log", "WeaponShownInHunt")
-        local baseScore = Score(mainLink, "MainHand") + Score(offLink, "SecondaryHand")
-        local notes, best = {}, nil
-        local looked, waiting = 0, false
-        T("Deux-mains : liste complète de GearQuest,", #list, "armes. Tes deux mains valent", baseScore, "pts.")
-        local function note(rank, entry, reason, a, b)
-            notes[#notes + 1] = { rank = rank, entry = entry, reason = reason, a = a, b = b }
-            T("  #" .. rank, N(entry.itemId), ":", reason, a, b)
-        end
-        local twoHandsSeen = 0
-        for rank, entry in ipairs(list) do
-            if looked >= MULTI_PLACE_DEPTH then
-                break
-            end
-            local twoHand = entry.itemId and IsTwoHand(entry.itemId)
-            if twoHand then
-                twoHandsSeen = twoHandsSeen + 1
-            end
-            if not entry.itemId then
-                -- rien
-            elseif IsWorn(entry, { 16, 17 }) then
-                note(rank, entry, "worn")
-            elseif twoHand and canFilter and GQCall("Log", "WeaponShownInHunt", entry) ~= true then
-                T("  #" .. rank, N(entry.itemId), ": cachée par tes filtres GearQuest (ou déjà obtenue)")
-            elseif twoHand then
-                -- Les armes à une main passent par la liste "Active" (plus
-                -- haut) ; celles que tes filtres GearQuest cachent sont laissées.
-                do
-                    local chainLevel, chainQuest = ChainTooHigh(entry)
-                    local craftProf = not chainLevel and Prof.ForeignBoPCraft(entry, Prof.current)
-                    local wearProf = not chainLevel and not craftProf
-                        and Prof.ForeignWearSkill(entry, Prof.current, Prof.learned)
-                    if IsRemoved(entry) then
-                        note(rank, entry, "removed")
-                    elseif chainLevel then
-                        note(rank, entry, "chain", chainLevel, chainQuest)
-                    elseif craftProf then
-                        note(rank, entry, "craftBoP", craftProf)
-                    elseif wearProf then
-                        note(rank, entry, "wearSkill", wearProf)
-                    elseif ns.HardOutdoorQuest(entry) then
-                        note(rank, entry, "hardQuest", ns.HardOutdoorQuest(entry))
-                    else
-                        looked = looked + 1
-                        local targetLink = TargetLink(entry)
-                        local score = Score(targetLink, "MainHand")
-                        if score <= 0 and not IsCached(entry.itemId) then
-                            waiting = true
-                            note(rank, entry, "loading")
-                        else
-                            local cand = { rank = rank, entry = entry, targetLink = targetLink, score = score }
-                            cand.rawGain = score - baseScore
-                            cand.gain = ns.ExpectedGain(cand.rawGain, entry)
-                            if not best or cand.gain > best.gain then
-                                best = cand
-                            end
-                            notes[#notes + 1] = { rank = rank, entry = entry, cand = cand }
-                            T("  #" .. rank, N(entry.itemId), ":", score, "pts, gain", cand.gain)
-                            TS(targetLink, "MainHand")
-                        end
-                    end
-                end
-            end
-        end
-        T("Deux-mains vues :", twoHandsSeen, "- meilleure :", best and N(best.entry.itemId), best and best.gain)
-        if not best or best.gain <= 0.05 then
-            return waiting
-        end
-        -- Pourquoi pas les armes mieux classées : une ligne par arme.
-        local skipped = {}
-        for _, n in ipairs(notes) do
-            if n.rank < best.rank then
-                if n.cand then
-                    if n.cand.rawGain <= 0.05 then
-                        skipped[#skipped + 1] = { rank = n.rank, entry = n.entry, reason = "noGain", a = n.cand.score, b = baseScore }
-                    else
-                        skipped[#skipped + 1] = { rank = n.rank, entry = n.entry, reason = "outscored", a = n.cand.gain }
-                    end
-                else
-                    skipped[#skipped + 1] = n
-                end
-            end
-        end
-        results[#results + 1] = {
-            slotName = "MainHand",
-            entry = best.entry,
-            rank = best.rank,
-            skipped = skipped,
-            targetLink = best.targetLink,
-            baseLinks = { mainLink, offLink },
-            gain = best.gain,
-            rawGain = best.rawGain,
-        }
-        return waiting
-    end
-
-    for _, slotName in ipairs(slots) do
-        local invSlots = GQCall("Data", "GetInventorySlots", slotName) or {}
-
-        if slotName == "SecondaryHand" and dualWield then
-            -- Pour qui porte deux armes, la main gauche est traitée avec la
-            -- liste Weapons de GearQuest (voir MainHand).
-        elseif slotName == "MainHand" and dualWield then
-            local places = {
-                { inv = 16, scoreSlot = "MainHand", label = "MainHand" },
-                { inv = 17, scoreSlot = "SecondaryHand", label = "SecondaryHand" },
-            }
-            local fits = function(entry)
-                return HandsFor(entry.itemId)
-            end
-            if EvaluateMultiPlace(SlotEntries(slotName), places, fits, results) then
-                pending = true
-            end
-        elseif #invSlots > 1 then
-            local places = {}
-            for _, inv in ipairs(invSlots) do
-                places[#places + 1] = { inv = inv, scoreSlot = slotName, label = slotName }
-            end
-            local fits = function()
-                local all = {}
-                for _, inv in ipairs(invSlots) do
-                    all[inv] = true
-                end
-                return all
-            end
-            if EvaluateMultiPlace(SlotEntries(slotName), places, fits, results) then
-                pending = true
-            end
-        else
-            -- Une seule place : le premier objet de la liste "Active" de
-            -- GearQuest, sans ceux que tu as retirés ni ceux dont la suite de
-            -- quêtes demande un niveau plus haut. Si tu le portes déjà,
-            -- l'emplacement est fait. S'il vient d'un boss rare (son gain
-            -- compte pour un dixième), on regarde aussi les suivants, jusqu'au
-            -- premier qui ne vient pas d'un boss rare, et on garde celui qui
-            -- rapporte le plus.
-            -- Pièces d'armure : on compare les premiers objets de sa liste
-            -- complète, même sous celui que tu portes (ns.ArmorEntries).
-            local armor = ns.ARMOR_SLOTS[slotName]
-            local picks = {}
-            local skipped = {}
-            local hand = slotName == "MainHand" or slotName == "SecondaryHand"
-            local entries = armor and ns.ArmorEntries(slotName) or SlotEntries(slotName)
-            if hand then
-                T(slotName .. " : liste \"Active\" de GearQuest,", #entries, "objets")
-            end
-            for rank, entry in ipairs(entries) do
-                if armor and #picks >= ns.ARMOR_DEPTH then
-                    break
-                end
-                if not entry.itemId then
-                    -- rien
-                elseif armor and IsWorn(entry, invSlots) then
-                    skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "worn" }
-                elseif armor and not IsRemoved(entry) and ns.HiddenInGearQuest(entry, slotName) then
-                    -- Caché par tes filtres GearQuest, ou déjà obtenu.
-                else
-                    local chainLevel, chainQuest = ChainTooHigh(entry)
-                    local craftProf = not chainLevel and Prof.ForeignBoPCraft(entry, Prof.current)
-                    local wearProf = not chainLevel and not craftProf
-                        and Prof.ForeignWearSkill(entry, Prof.current, Prof.learned)
-                    if IsRemoved(entry) then
-                        skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "removed" }
-                    elseif chainLevel then
-                        skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "chain", a = chainLevel, b = chainQuest }
-                    elseif craftProf then
-                        skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "craftBoP", a = craftProf }
-                    elseif wearProf then
-                        skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "wearSkill", a = wearProf }
-                    elseif ns.HardOutdoorQuest(entry) then
-                        local hardLevel, outdoorQuest = ns.HardOutdoorQuest(entry)
-                        skipped[#skipped + 1] = { rank = rank, entry = entry, reason = "hardQuest", a = hardLevel, b = outdoorQuest }
-                    else
-                        if IsWorn(entry, invSlots) then
-                            if hand then
-                                T("  #" .. rank, N(entry.itemId), ": worn")
-                            end
-                            break
-                        end
-                        picks[#picks + 1] = { entry = entry, rank = rank }
-                        if not armor and (ns.RareBossOdds(entry) >= 1 or #picks >= MULTI_PLACE_DEPTH) then
-                            break
-                        end
-                        if hand then
-                            T("  #" .. rank, N(entry.itemId), ": boss rare, on regarde aussi le suivant")
-                        end
-                    end
-                    if hand and skipped[#skipped] and skipped[#skipped].rank == rank then
-                        local s = skipped[#skipped]
-                        T("  #" .. rank, N(entry.itemId), ":", s.reason, s.a, s.b)
-                    end
-                end
-            end
-
-            -- Gain de chaque objet retenu ; le meilleur devient l'objectif.
-            local best, skip, waiting
-            local mainHandLink = GetInventoryItemLink("player", 16)
-            for _, pick in ipairs(picks) do
-                local entry = pick.entry
-                local targetLink = TargetLink(entry)
-                local targetScore = Score(targetLink, slotName)
-                if hand then
-                    T("  #" .. pick.rank, N(entry.itemId), ": retenu,", targetScore, "pts, lien", tostring(targetLink):gsub("|", "||"),
-                        "- en cache :", IsCached(entry.itemId))
-                    TS(targetLink, slotName)
-                end
-                if targetScore <= 0 and not IsCached(entry.itemId) then
-                    pending = true
-                    if armor then
-                        -- Un objet lent à charger ne bloque pas les autres. GearQuest
-                        -- n'a peut-être jamais affiché celui-ci : on le demande.
-                        if C_Item and C_Item.RequestLoadItemDataByID then
-                            pcall(C_Item.RequestLoadItemDataByID, entry.itemId)
-                        end
-                        skipped[#skipped + 1] = { rank = pick.rank, entry = entry, reason = "loading" }
-                    else
-                        waiting = true
-                    end
-                else
-                    local baseScore, baseLinks = 0, {}
-                    if slotName == "MainHand" and IsTwoHand(entry.itemId) then
-                        -- Arme à deux mains : remplace main droite + main gauche.
-                        local offLink = GetInventoryItemLink("player", 17)
-                        baseScore = Score(mainHandLink, "MainHand") + Score(offLink, "SecondaryHand")
-                        baseLinks = { mainHandLink, offLink }
-                    elseif slotName == "SecondaryHand" and IsTwoHand(mainHandLink) then
-                        skip = true
-                    else
-                        local link = invSlots[1] and GetInventoryItemLink("player", invSlots[1])
-                        baseScore = Score(link, slotName)
-                        baseLinks = { link }
-                    end
-                    pick.targetLink, pick.baseLinks = targetLink, baseLinks
-                    pick.baseScore = baseScore
-                    pick.rawGain = targetScore - baseScore
-                    -- Un objet de boss rare compte pour un dixième (ns.RareBossOdds).
-                    pick.gain = ns.ExpectedGain(pick.rawGain, entry)
-                    if hand then
-                        T("  porté :", baseScore, "pts - gain :", pick.gain, skip and "(écarté : tu portes une deux-mains)" or "")
-                    end
-                    if not best or pick.gain > best.gain then
-                        best = pick
-                    end
-                end
-            end
-
-            -- En attente d'un objet pas encore chargé : on ne choisit pas encore.
-            if best and not waiting and not skip and best.gain > 0.05 then
-                -- Les objets mieux classés que l'objectif : ceux écartés par
-                -- GearQuest, et les objets de boss rares qui rapportent moins.
-                local shown = {}
-                for _, n in ipairs(skipped) do
-                    if n.rank < best.rank then
-                        shown[#shown + 1] = n
-                    end
-                end
-                for _, pick in ipairs(picks) do
-                    if pick.rank < best.rank and pick.rawGain then
-                        if pick.rawGain <= 0.05 then
-                            shown[#shown + 1] = { rank = pick.rank, entry = pick.entry, reason = "noGain",
-                                a = pick.rawGain + pick.baseScore, b = pick.baseScore }
-                        elseif ns.RareBossOdds(pick.entry) >= 1 then
-                            shown[#shown + 1] = { rank = pick.rank, entry = pick.entry, reason = "lessGain",
-                                a = pick.gain, b = best.gain }
-                        else
-                            shown[#shown + 1] = { rank = pick.rank, entry = pick.entry, reason = "rareBoss",
-                                a = pick.gain, b = best.gain }
-                        end
-                    end
-                end
-                table.sort(shown, function(a, b)
-                    return a.rank < b.rank
-                end)
-                results[#results + 1] = {
-                    slotName = slotName,
-                    entry = best.entry,
-                    rank = best.rank,
-                    skipped = shown,
-                    targetLink = best.targetLink,
-                    baseLinks = best.baseLinks,
-                    gain = best.gain,
-                    rawGain = best.rawGain,
-                }
-            end
-            local top = (best and best.entry) or (picks[1] and picks[1].entry)
-
-            if slotName == "MainHand" and not (top and IsTwoHand(top.itemId)) then
-                if AddTwoHandAlternative() then
-                    pending = true
-                end
-            end
-        end
-    end
-
-    -- Deux-mains contre paire (sans deux armes) : la deux-mains remplace les
-    -- deux mains, l'arme à une main et la main gauche se complètent. Chaque
-    -- gain est compté par rapport à ce que tu portes : on compare la
-    -- deux-mains au total de la paire et on ne garde que le meilleur choix,
-    -- avec une ligne qui dit pourquoi.
-    if not dualWield then
-        local twoHand, oneHand, off
-        for _, result in ipairs(results) do
-            if result.slotName == "SecondaryHand" then
-                off = result
-            elseif result.slotName == "MainHand" and IsTwoHand(result.entry.itemId) then
-                if not twoHand or result.gain > twoHand.gain then
-                    twoHand = result
-                end
-            elseif result.slotName == "MainHand" then
-                oneHand = result
-            end
-        end
-        local pair = {}
-        local pairGain = 0
-        for _, result in pairs({ one = oneHand, off = off }) do
-            pair[#pair + 1] = result
-            pairGain = pairGain + result.gain
-        end
-        if twoHand and #pair > 0 then
-            local twoName = ItemName(twoHand.entry, twoHand.targetLink)
-            local drop = {}
-            if twoHand.gain > pairGain then
-                for _, result in ipairs(pair) do
-                    drop[result] = true
-                end
-                if #pair == 2 then
-                    twoHand.handNote = L["Better than %s + %s (+%s pts in all)."]:format(ItemName(oneHand.entry, oneHand.targetLink),
-                        ItemName(off.entry, off.targetLink), FormatNumber(pairGain))
-                else
-                    twoHand.handNote = L["Better than %s (+%s pts) with your other hand as it is."]
-                        :format(ItemName(pair[1].entry, pair[1].targetLink), FormatNumber(pairGain))
-                end
-                T("Deux-mains", twoName, twoHand.gain, "> paire", pairGain)
-            else
-                drop[twoHand] = true
-                for _, result in ipairs(pair) do
-                    if #pair == 2 then
-                        result.handNote = L["Two-hander %s: +%s pts, less than %s + %s (+%s pts in all)."]:format(twoName,
-                            FormatNumber(twoHand.gain), ItemName(oneHand.entry, oneHand.targetLink),
-                            ItemName(off.entry, off.targetLink), FormatNumber(pairGain))
-                    else
-                        result.handNote = L["Two-hander %s: +%s pts, less than this item (+%s pts)."]
-                            :format(twoName, FormatNumber(twoHand.gain), FormatNumber(pairGain))
-                    end
-                end
-                T("Deux-mains", twoName, twoHand.gain, "<= paire", pairGain)
-            end
-            for i = #results, 1, -1 do
-                if drop[results[i]] then
-                    table.remove(results, i)
-                end
-            end
-        end
-    end
-
-    table.sort(results, function(a, b)
-        return a.gain > b.gain
-    end)
-    return results, pending
-end
-
--- Pourquoi l'objectif n'est pas le #1 de GearQuest : une ligne par objet
--- mieux classé que lui, avec la raison pour laquelle il a été écarté.
-local SKIP_TEXT = {
-    removed = "#%d %s: removed in GearQuest.",
-    worn = "#%d %s: you already wear it.",
-    loading = "#%d %s: still loading.",
-    noPlace = "#%d %s: no free place for it.",
-    twoHandAbove = "#%d %s: another two-hander ranks higher in GearQuest.",
-}
-
-local function SkippedLines(result)
-    local lines = {}
-    if not result.rank or result.rank <= 1 then
-        return lines
-    end
-    lines[1] = L["GearQuest ranks this item #%d."]:format(result.rank)
-    for _, n in ipairs(result.skipped or {}) do
-        local name = ItemName(n.entry, TargetLink(n.entry))
-        local text
-        if n.reason == "chain" then
-            if n.b then
-                text = L["#%d %s: its quest chain needs level %d (%s)."]:format(n.rank, name, n.a, n.b)
-            else
-                text = L["#%d %s: its quest chain needs level %d."]:format(n.rank, name, n.a)
-            end
-        elseif n.reason == "craftBoP" then
-            if type(n.a) == "string" and n.a ~= "" then
-                text = L["#%d %s: binds when picked up and is made with %s, not one of your professions."]
-                    :format(n.rank, name, L[n.a])
-            else
-                text = L["#%d %s: binds when picked up and is made with a profession you don't have."]:format(n.rank, name)
-            end
-        elseif n.reason == "wearSkill" then
-            text = L["#%d %s: needs %s to be worn, not one of your professions."]:format(n.rank, name, L[n.a])
-        elseif n.reason == "hardQuest" then
-            if type(n.a) == "number" and n.b then
-                text = L["#%d %s: its quest chain has quests outside a dungeon (%s), too hard before level %d."]
-                    :format(n.rank, name, n.b, n.a)
-            elseif type(n.a) == "number" then
-                text = L["#%d %s: quest outside a dungeon, too hard before level %d."]:format(n.rank, name, n.a)
-            else
-                text = L["#%d %s: quest outside a dungeon, too hard for your level."]:format(n.rank, name)
-            end
-        elseif n.reason == "otherPlace" then
-            text = L["#%d %s: objective of the other place (+%s pts)."]:format(n.rank, name, FormatNumber(n.a))
-        elseif n.reason == "outscored" then
-            text = L["#%d %s: +%s pts, less than the objectives chosen."]:format(n.rank, name, FormatNumber(n.a))
-        elseif n.reason == "rareBoss" then
-            text = L["#%d %s: rare boss, its gain counts ÷%d: +%s pts, less than this item (+%s pts)."]
-                :format(n.rank, name, math.floor(1 / ns.RareBossOdds(n.entry) + 0.5), FormatNumber(n.a), FormatNumber(n.b))
-        elseif n.reason == "lessGain" then
-            text = L["#%d %s: +%s pts, less than this item (+%s pts)."]
-                :format(n.rank, name, FormatNumber(n.a), FormatNumber(n.b))
-        elseif n.reason == "noGain" then
-            text = L["#%d %s: %s pts, no better than what you wear (%s pts)."]
-                :format(n.rank, name, FormatNumber(n.a), FormatNumber(n.b))
-        elseif n.reason == "pairLess" then
-            text = L["#%d %s: with your other hand, +%s pts in all, less than this two-hander (+%s pts)."]
-                :format(n.rank, name, FormatNumber(n.a), FormatNumber(n.b))
-        elseif n.reason == "twoHandLess" then
-            text = L["#%d %s: two-hander, +%s pts, less than your two weapons (+%s pts)."]
-                :format(n.rank, name, FormatNumber(n.a), FormatNumber(n.b))
-        elseif SKIP_TEXT[n.reason] then
-            text = L[SKIP_TEXT[n.reason]]:format(n.rank, name)
-        end
-        -- Un gain d'objet de boss rare a été divisé : on le dit.
-        local gainReason = n.reason == "otherPlace" or n.reason == "outscored"
-            or n.reason == "pairLess" or n.reason == "twoHandLess"
-        if text and gainReason and ns.RareBossOdds(n.entry) < 1 then
-            text = text .. " " .. L["(rare boss: gain ÷%d)"]:format(math.floor(1 / ns.RareBossOdds(n.entry) + 0.5))
-        end
-        if text then
-            lines[#lines + 1] = text
-        end
-    end
-    return lines
-end
-
 -- Lignes de GAIN : à gauche la stat gagnée ou perdue ("+10 Intellect"), à
 -- droite les points qu'elle rapporte ou coûte. Couleurs lisibles sur le
 -- parchemin. La colonne de droite fait le total du gain.
@@ -2447,9 +1771,11 @@ local function StatDiffRows(result, inTooltip)
         return a.value > b.value
     end)
 
-    local up = inTooltip and "|cff20ff20" or "|cff0b5d0b"
-    local down = inTooltip and "|cffff4040" or "|cff8b1010"
-    local none = inTooltip and "|cffaaaaaa" or "|cff6b5a45"
+    -- Dans la fenêtre, c'est elle qui donne la couleur (Window.lua).
+    local up, down, none, stop = "", "", "", ""
+    if inTooltip then
+        up, down, none, stop = "|cff20ff20", "|cffff4040", "|cffaaaaaa", "|r"
+    end
     local lines = {}
     for _, row in ipairs(rows) do
         local label = Catalog.Label(row.key)
@@ -2468,21 +1794,21 @@ local function StatDiffRows(result, inTooltip)
         local left
         if isProc then
             -- Le passif n'a pas de quantité : seulement ses points.
-            left = (row.points >= 0 and up or down) .. label .. "|r"
+            left = (row.points >= 0 and up or down) .. label .. stop
         elseif row.value >= 0 then
-            left = up .. "+" .. amount .. " " .. label .. "|r"
+            left = up .. "+" .. amount .. " " .. label .. stop
         else
-            left = down .. "-" .. amount .. " " .. label .. "|r"
+            left = down .. "-" .. amount .. " " .. label .. stop
         end
         local right
         if row.points >= 0.05 then
-            right = up .. "+" .. FormatNumber(row.points) .. " pts|r"
+            right = up .. "+" .. FormatNumber(row.points) .. " pts" .. stop
         elseif row.points <= -0.05 then
-            right = down .. "-" .. FormatNumber(-row.points) .. " pts|r"
+            right = down .. "-" .. FormatNumber(-row.points) .. " pts" .. stop
         else
-            right = none .. "0 pts|r"
+            right = none .. "0 pts" .. stop
         end
-        lines[#lines + 1] = { left = left, right = right }
+        lines[#lines + 1] = { left = left, right = right, points = row.points }
     end
     return lines, unknown, total
 end
@@ -2660,7 +1986,7 @@ end
 
 -- Boss rares de donjon : ils ne sont là qu'environ une fois sur 10. Le gain
 -- d'un objet qu'on ne trouve que sur eux compte donc pour un dixième
--- (ns.RareBossOdds, ns.ExpectedGain : dans ns, Lua limite le fichier à 200
+-- (ns.RareBossOdds : dans ns, Lua limite le fichier à 200
 -- variables locales).
 do
 -- Chance qu'un boss rare soit dans le donjon (aucun chiffre publié pour
@@ -2706,13 +2032,6 @@ function ns.RareBossOdds(entry)
     return odds
 end
 
--- Un gain positif, compté selon la chance de trouver le boss.
-function ns.ExpectedGain(gain, entry)
-    if gain > 0 then
-        return gain * ns.RareBossOdds(entry)
-    end
-    return gain
-end
 end
 
 -- Donjon de Forever Dungeon Journal qui contient cette quête : nom et niveaux.
@@ -2948,16 +2267,16 @@ local function AfterEntrance(task, byId, seen)
 end
 
 -- La route d'un donjon : { on = en cours, quests = noms des quêtes à prendre
--- avant d'y entrer }. nil s'il n'y a rien à proposer : pas de route en cours
--- et aucune quête à prendre (déjà prises, faites, niveau ou réputation trop
--- bas), ou journal trop ancien. Le tri est fait par le journal lui-même.
+-- avant d'y entrer }. nil s'il n'y a rien à faire avant d'entrer (quêtes déjà
+-- prises, faites, niveau ou réputation trop bas), ou journal trop ancien. Le
+-- tri est fait par le journal lui-même.
 function Journal.Route(key)
     local fdj = FDJ()
     if not (fdj and type(fdj.ToggleRoute) == "function" and type(fdj.IsRouteOn) == "function"
         and type(fdj.RouteTasks) == "function" and type(fdj.ROUTE_DUNGEONS) == "table") then
         return nil
     end
-    local quests, seenQuests = {}, {}
+    local quests, seenQuests, before = {}, {}, false
     local faction = UnitFactionGroup("player")
     for _, wing in ipairs(Wings(fdj, key)) do
         local sides = fdj.ROUTE_DUNGEONS[wing]
@@ -2967,6 +2286,8 @@ function Journal.Route(key)
             for _, task in ipairs(tasks) do
                 byId[task.id] = task
             end
+            -- Une étape à finir avant d'entrer, même sans quête à prendre.
+            before = before or byId.entrance ~= nil and type(byId.entrance.after) == "table" and next(byId.entrance.after) ~= nil
             for _, task in ipairs(tasks) do
                 if type(task.id) == "string" and task.id:find("^take:") and not seenQuests[task.id]
                     and not task.repLate and not AfterEntrance(task, byId, {}) then
@@ -2977,7 +2298,7 @@ function Journal.Route(key)
         end
     end
     local on = RouteIsOn(fdj, key)
-    if not on and #quests == 0 then
+    if not on and #quests == 0 and not before then
         return nil
     end
     return { on = on, quests = quests }
@@ -2990,6 +2311,55 @@ function Journal.ToggleRoute(key)
     if not (fdj and pcall(fdj.ToggleRoute, key)) then
         Print(L["Dungeon Journal couldn't start this route."])
     end
+end
+
+-- Le bouton qui lance ou arrête la route. button:SetRoute(donjon, route).
+function Journal.CreateRouteButton(parent, name, make)
+    local button = make(parent, name)
+    function button:SetRoute(key, route)
+        self.key, self.route = key, route
+        self:SetShown(route ~= nil)
+        if route then
+            self:SetText(route.on and L["Stop the quest route"]
+                or #route.quests > 0 and L["Start the quest route (%d)"]:format(#route.quests) or L["Start the quest route"])
+        end
+    end
+    button:SetScript("OnClick", function(self)
+        GameTooltip:Hide()
+        if self.key then
+            Journal.ToggleRoute(self.key)
+        end
+    end)
+    button:SetScript("OnEnter", function(self)
+        self:OnHover(true)
+        local route = self.route
+        if not route then
+            return
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        if route.on then
+            GameTooltip:SetText(L["Stop the quest route"])
+            GameTooltip:AddLine(L["Dungeon Journal's arrow stops guiding you."], 1, 1, 1, true)
+        else
+            GameTooltip:SetText(L["Start the quest route"])
+            GameTooltip:AddLine(L["Dungeon Journal's arrow guides you to pick up the quests of this dungeon before you go in. It replaces the route in progress, if any."], 1, 1, 1, true)
+        end
+        if #route.quests > 0 then
+            GameTooltip:AddLine(L["Quests to pick up:"], 1, 0.82, 0)
+            for i, title in ipairs(route.quests) do
+                -- Une suite de même nom ne s'écrit qu'une fois.
+                if title ~= route.quests[i - 1] then
+                    GameTooltip:AddLine("- " .. title, 1, 1, 1, true)
+                end
+            end
+        end
+        GameTooltip:Show()
+    end)
+    button:SetScript("OnLeave", function(self)
+        self:OnHover(false)
+        GameTooltip:Hide()
+    end)
+    return button
 end
 
 -- Prévient quand une route commence ou s'arrête, d'ici ou depuis le journal.
@@ -3189,6 +2559,10 @@ local function AtlasLootRates()
     return rates
 end
 
+function ns.AtlasLootReady()
+    return AtlasLootRates() ~= nil
+end
+
 -- Taux de drop (en %) d'un objet sur une créature, ou nil.
 local function DropRateOn(npcId, itemId)
     if type(npcId) ~= "number" or type(itemId) ~= "number" then
@@ -3198,6 +2572,8 @@ local function DropRateOn(npcId, itemId)
     local rate = rates and Safe(rates.GetData, rates, npcId, itemId)
     return type(rate) == "number" and rate > 0 and rate or nil
 end
+
+ns.DropRateOn = DropRateOn
 
 -- "3.9%", ou "3,9 %" en français.
 local function RateText(rate)
@@ -3229,7 +2605,7 @@ end
 -- GearQuest s'il a un taux, sinon le meilleur taux connu. nil sans taux.
 local mainDropCache = {}
 
-function MainDropLine(entry)
+local function MainDrop(entry)
     local itemId = entry and entry.itemId
     if type(itemId) ~= "number" or not AtlasLootRates() then
         return nil
@@ -3255,10 +2631,18 @@ function MainDropLine(entry)
             mainDropCache[itemId] = pick
         end
     end
-    if not pick then
-        return nil
-    end
-    return L["Drop chance: %s (%s)"]:format(RateText(pick.rate), pick.name)
+    return pick or nil
+end
+
+function MainDropLine(entry)
+    local pick = MainDrop(entry)
+    return pick and L["Drop chance: %s (%s)"]:format(RateText(pick.rate), pick.name) or nil
+end
+
+-- Le même taux (en %), pour le gain par heure.
+function ns.BestDropRate(entry)
+    local pick = MainDrop(entry)
+    return pick and pick.rate or nil
 end
 end
 
@@ -3404,6 +2788,8 @@ local function FactionInfo(factionId)
     return nil
 end
 
+Reputation.FactionInfo = FactionInfo
+
 -- Ce que la quête demande : { faction, value, name, farm }, ou nil.
 function Reputation.Required(questId)
     local known = KNOWN[questId]
@@ -3545,6 +2931,8 @@ local function IsInstanceQuest(questId, name)
         or GQCall("Log", "TextNamesInstance", name) == true
         or JournalDungeon(questId) ~= nil
 end
+
+ns.IsInstanceQuest = IsInstanceQuest
 
 function ns.OutdoorChainQuest(entry)
     local steps = ChainSteps(entry)
@@ -4011,209 +3399,8 @@ local function OpenMapAt(target)
     end
 end
 
-local PATH_MARKS = {
-    done = "|TInterface\\RaidFrame\\ReadyCheck-Ready:12:12:0:0|t ",
-    current = "|TInterface\\Buttons\\UI-SpellbookIcon-NextPage-Up:16:16:0:0|t ",
-}
-
-local function PathLinesText(lines)
-    local out = {}
-    for i, line in ipairs(lines) do
-        local text = i .. ". " .. line.text
-        if line.status == "done" then
-            text = PATH_MARKS.done .. "|cff1a5e1a" .. text .. "|r"
-        elseif line.status == "current" then
-            text = PATH_MARKS.current .. text
-        else
-            text = "|cff6b5a45" .. text .. "|r"
-        end
-        out[#out + 1] = text
-    end
-    return table.concat(out, "\n")
-end
-
----------------------------------------------------------------------------
--- Fenêtre (même habillage que le journal GearQuest)
----------------------------------------------------------------------------
-
-local function CreateFontWithFallback(parent, fonts)
-    for _, font in ipairs(fonts) do
-        local ok, fs = pcall(parent.CreateFontString, parent, nil, "ARTWORK", font)
-        if ok and fs then
-            return fs
-        end
-    end
-    return parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-end
-
-local function ApplyMetalEdge(frame, edgeSize)
-    if not frame.SetBackdrop and Mixin and BackdropTemplateMixin then
-        Mixin(frame, BackdropTemplateMixin)
-        if frame.OnBackdropLoaded then
-            pcall(frame.OnBackdropLoaded, frame)
-        end
-    end
-    if frame.SetBackdrop then
-        frame:SetBackdrop({
-            edgeFile = METAL_EDGE,
-            tile = true,
-            tileSize = 16,
-            edgeSize = edgeSize,
-            insets = { left = 3, right = 3, top = 3, bottom = 3 },
-        })
-        frame:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1)
-    end
-end
-
 local function Region(value)
     return type(value) == "table" and value or nil
-end
-
-local function HideRegion(region)
-    region = Region(region)
-    if region and region.Hide then
-        region:Hide()
-    end
-end
-
-local function SetupChrome(frame)
-    local name = frame:GetName()
-    for _, key in ipairs({ "Bg", "TitleBg", "TopTileStreaks", "Inset" }) do
-        HideRegion(frame[key])
-        HideRegion(_G[name .. key])
-    end
-    local bg = frame:CreateTexture(nil, "BACKGROUND", nil, -8)
-    bg:SetAllPoints()
-    bg:SetColorTexture(PANEL_BG[1], PANEL_BG[2], PANEL_BG[3], PANEL_BG[4])
-
-    local nineSlice = Region(frame.NineSlice)
-    if nineSlice then
-        nineSlice:Show()
-        nineSlice:SetFrameLevel(frame:GetFrameLevel() + 2)
-        if Region(nineSlice.Center) then
-            nineSlice.Center:SetAlpha(0)
-        end
-    end
-
-    -- Titre doré, comme GearQuest.
-    local titleContainer = Region(frame.TitleContainer)
-    local title = (titleContainer and Region(titleContainer.TitleText)) or Region(frame.TitleText) or Region(_G[name .. "TitleText"])
-    if not title then
-        title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        title:SetPoint("TOP", 0, -8)
-    end
-    title:SetText("Gear Autopilot")
-    title:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
-
-    -- Portrait : le logo Gear Autopilot.
-    local portraitContainer = Region(frame.PortraitContainer)
-    local portrait = Region(frame.portrait)
-        or (portraitContainer and Region(portraitContainer.portrait))
-        or Region(_G[name .. "Portrait"])
-    if portrait then
-        -- Logo de l'add-on (PNG, déjà dans le bon sens). On retire le masque
-        -- rond le temps de régler les coordonnées, puis on le remet.
-        local masks = {}
-        if portrait.GetNumMaskTextures and portrait.GetMaskTexture then
-            for i = 1, portrait:GetNumMaskTextures() do
-                masks[#masks + 1] = portrait:GetMaskTexture(i)
-            end
-            for _, mask in ipairs(masks) do
-                pcall(portrait.RemoveMaskTexture, portrait, mask)
-            end
-        end
-        portrait:SetTexture(LOGO_TEXTURE)
-        pcall(portrait.SetTexCoord, portrait, 0, 1, 0, 1)
-        for _, mask in ipairs(masks) do
-            pcall(portrait.AddMaskTexture, portrait, mask)
-        end
-        portrait:Show()
-    end
-
-    local close = Region(frame.CloseButton) or Region(_G[name .. "CloseButton"])
-    if close then
-        close:SetFrameLevel(frame:GetFrameLevel() + 10)
-    end
-end
-
-local function CreateRewardButton(parent)
-    local button = CreateFrame("Button", nil, parent)
-    button:SetSize(REWARD_ICON_SIZE + 150, REWARD_ICON_SIZE)
-
-    local iconFrame = CreateFrame("Frame", nil, button)
-    iconFrame:SetSize(REWARD_ICON_SIZE, REWARD_ICON_SIZE)
-    iconFrame:SetPoint("LEFT")
-    iconFrame:EnableMouse(false)
-
-    button.icon = iconFrame:CreateTexture(nil, "ARTWORK")
-    button.icon:SetAllPoints(iconFrame)
-
-    button.iconBorder = iconFrame:CreateTexture(nil, "OVERLAY")
-    button.iconBorder:SetTexture("Interface\\Common\\WhiteIconFrame")
-    button.iconBorder:SetAllPoints(iconFrame)
-
-    button.nameBg = button:CreateTexture(nil, "BACKGROUND")
-    button.nameBg:SetPoint("TOPLEFT", iconFrame, "TOPRIGHT", 0, 0)
-    button.nameBg:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", 0, 0)
-    button.nameBg:SetColorTexture(0, 0, 0, 0.68)
-
-    button.name = button:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    button.name:SetPoint("LEFT", button.nameBg, "LEFT", 8, 0)
-    button.name:SetPoint("RIGHT", button.nameBg, "RIGHT", -10, 0)
-    button.name:SetJustifyH("LEFT")
-    button.name:SetTextColor(1, 1, 1)
-
-    button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    button.gearAutopilotReward = true
-    button:SetScript("OnEnter", function(self)
-        if not self.result then
-            return
-        end
-        local shown = GQCall("Data", "ShowEntryItemTooltip", GameTooltip, self, self.result.entry, "ANCHOR_RIGHT")
-        if not GameTooltip:IsShown() or shown == false then
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetHyperlink(self.result.targetLink)
-            GameTooltip:Show()
-        end
-    end)
-    button:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-    button:SetScript("OnClick", function(self)
-        if self.result and HandleModifiedItemClick then
-            local link = Suffix.EntryLink(self.result.entry, self.result.targetLink)
-            if link then
-                HandleModifiedItemClick(link)
-            end
-        end
-    end)
-    return button
-end
-
-local function CreateHeader(parent, text)
-    local fs = CreateFontWithFallback(parent, HEADER_FONTS)
-    fs:SetText(text)
-    fs:SetTextColor(0, 0, 0)
-    fs:SetJustifyH("LEFT")
-    return fs
-end
-
-local function CreateBody(parent)
-    local fs = CreateFontWithFallback(parent, BODY_FONTS)
-    fs:SetTextColor(0, 0, 0)
-    fs:SetJustifyH("LEFT")
-    fs:SetWordWrap(true)
-    return fs
-end
-
-local function NavButton(parent, kind)
-    local b = CreateFrame("Button", nil, parent)
-    b:SetSize(26, 26)
-    b:SetNormalTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. kind .. "Page-Up")
-    b:SetPushedTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. kind .. "Page-Down")
-    b:SetDisabledTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. kind .. "Page-Disabled")
-    b:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
-    return b
 end
 
 -- Position de la fenêtre, gardée dans GearAutopilotDB.
@@ -4236,7 +3423,7 @@ end
 
 local Render, Refresh, SetGlow
 
--- Fenêtre Métiers, collée à droite de la fenêtre principale : automatique
+-- Fenêtre Métiers, sous son bouton : automatique
 -- (métiers appris par ce personnage) ou choix à la main.
 
 function Prof.RefreshPanel()
@@ -4265,16 +3452,10 @@ function Prof.BuildPanel(parent)
     end
     local panel = CreateFrame("Frame", "GearAutopilotProfessions", parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
     panel:SetSize(240, 1)
-    panel:SetPoint("TOPLEFT", parent, "TOPRIGHT", 2, 0)
-    panel:SetFrameStrata("HIGH")
+    panel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -8, -48)
+    panel:SetFrameStrata("DIALOG")
     panel:EnableMouse(true)
-    local bg = panel:CreateTexture(nil, "BACKGROUND", nil, -8)
-    bg:SetAllPoints()
-    bg:SetColorTexture(PANEL_BG[1], PANEL_BG[2], PANEL_BG[3], PANEL_BG[4])
-    ApplyMetalEdge(panel, 16)
-
-    local close = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
-    close:SetPoint("TOPRIGHT", 2, 2)
+    ns.Theme.Dress(panel)
 
     local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("TOPLEFT", 14, -12)
@@ -4300,7 +3481,7 @@ function Prof.BuildPanel(parent)
         end
         box.label = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         box.label:SetPoint("LEFT", box, "RIGHT", 2, 0)
-        box.label:SetPoint("RIGHT", panel, "RIGHT", -12, 0)
+        box.label:SetWidth(textWidth - 26 - math.max(0, x))
         box.label:SetJustifyH("LEFT")
         box.label:SetText(text)
         return box
@@ -4350,665 +3531,40 @@ function Prof.TogglePanel()
     panel:SetShown(not panel:IsShown())
 end
 
-local function BuildUI()
-    if UI then
-        return UI
-    end
-
-    local ok, frame = pcall(CreateFrame, "Frame", "GearAutopilotFrame", UIParent, "PortraitFrameTemplate")
-    if not ok or not frame then
-        frame = CreateFrame("Frame", "GearAutopilotFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-        ApplyMetalEdge(frame, 16)
-        CreateFrame("Button", nil, frame, "UIPanelCloseButton"):SetPoint("TOPRIGHT", -6, 1)
-    end
-    frame:SetSize(FRAME_WIDTH, FRAME_HEIGHT)
-    frame:SetClampedToScreen(true)
-    frame:SetMovable(true)
-    frame:EnableMouse(true)
-    frame:RegisterForDrag("LeftButton")
-    frame:SetScript("OnDragStart", frame.StartMoving)
-    frame:SetScript("OnDragStop", function(self)
-        self:StopMovingOrSizing()
-        -- La position est gardée par l'add-on, pas par le cache du jeu.
-        if self.SetUserPlaced then
-            pcall(self.SetUserPlaced, self, false)
-        end
-        SavePosition(self)
-    end)
-    ApplyPosition(frame)
-    frame:SetFrameStrata("HIGH")
-    frame:Hide()
-    tinsert(UISpecialFrames, frame:GetName())
-    SetupChrome(frame)
-
-    -- Métiers : dans la barre de titre, à gauche du bouton de fermeture.
-    frame.profBtn = CreateFrame("Button", "GearAutopilotProfessionsButton", frame, "UIPanelButtonTemplate")
-    frame.profBtn:SetSize(80, 18)
-    frame.profBtn:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -26, -2)
-    frame.profBtn:SetFrameLevel(frame:GetFrameLevel() + 10)
-    frame.profBtn:SetText(L["Professions"])
-    frame.profBtn:SetScript("OnClick", Prof.TogglePanel)
-    frame.profBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText(L["Professions"])
-        GameTooltip:AddLine(L["Choose your professions: crafted items that bind when picked up, and items that need a profession to be worn, are only suggested for them."], 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    frame.profBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
-    -- Options : dans la barre de titre, à gauche (le titre est au milieu).
-    frame.optionsBtn = CreateFrame("Button", "GearAutopilotOptionsButton", frame, "UIPanelButtonTemplate")
-    frame.optionsBtn:SetSize(70, 18)
-    frame.optionsBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 60, -2)
-    frame.optionsBtn:SetFrameLevel(frame:GetFrameLevel() + 10)
-    frame.optionsBtn:SetText(L["Options"])
-    frame.optionsBtn:SetScript("OnClick", function()
-        if ns.OpenOptions then
-            ns.OpenOptions()
-        end
-    end)
-    frame.optionsBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText(L["Options"])
-        GameTooltip:AddLine(L["All settings of Gear Autopilot. Also in Esc > Options > AddOns."], 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    frame.optionsBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
-    -- Donner son avis : une bulle à droite du bouton Options (la barre de
-    -- titre n'a pas la place pour un texte).
-    frame.feedbackBtn = CreateFrame("Button", "GearAutopilotFeedbackButton", frame, "UIPanelButtonTemplate")
-    frame.feedbackBtn:SetSize(28, 18)
-    frame.feedbackBtn:SetPoint("LEFT", frame.optionsBtn, "RIGHT", 4, 0)
-    frame.feedbackBtn:SetFrameLevel(frame:GetFrameLevel() + 10)
-    frame.feedbackBtn:SetText("")
-    local bubble = frame.feedbackBtn:CreateTexture(nil, "OVERLAY")
-    bubble:SetSize(14, 14)
-    bubble:SetPoint("CENTER", 0, 0)
-    bubble:SetTexture("Interface\\GossipFrame\\GossipGossipIcon")
-    frame.feedbackBtn:SetScript("OnClick", function()
-        if ns.OpenFeedback then
-            ns.OpenFeedback()
-        end
-    end)
-    frame.feedbackBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText(L["Feedback"])
-        GameTooltip:AddLine(L["A bug, a wrong suggestion, an idea? Tell the author in two clicks."], 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    frame.feedbackBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
-    -- Navigation entre les objectifs (1 = le meilleur).
-    frame.prev = NavButton(frame, "Prev")
-    frame.prev:SetPoint("TOPLEFT", frame, "TOPLEFT", 66, -28)
-    frame.next = NavButton(frame, "Next")
-    frame.next:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -14, -28)
-    frame.navText = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    frame.navText:SetPoint("LEFT", frame.prev, "RIGHT", 6, 0)
-    frame.navText:SetPoint("RIGHT", frame.next, "LEFT", -6, 0)
-    frame.navText:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
-    frame.prev:SetScript("OnClick", function()
-        state.index = math.max(1, state.index - 1)
-        Render()
-    end)
-    frame.next:SetScript("OnClick", function()
-        state.index = math.min(#(state.results or {}), state.index + 1)
-        Render()
-    end)
-
-    -- Parchemin.
-    local detailBg = CreateFrame("Frame", nil, frame)
-    detailBg:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -62)
-    detailBg:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -14, 42)
-    local parchment = detailBg:CreateTexture(nil, "BACKGROUND", nil, 0)
-    parchment:SetTexture(PARCHMENT_TEXTURE)
-    parchment:SetAllPoints()
-    ApplyMetalEdge(detailBg, 12)
-    frame.detailBg = detailBg
-
-    local scroll = CreateFrame("ScrollFrame", "GearAutopilotScroll", detailBg, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", detailBg, "TOPLEFT", 4, -6)
-    scroll:SetPoint("BOTTOMRIGHT", detailBg, "BOTTOMRIGHT", -28, 6)
-    local child = CreateFrame("Frame", nil, scroll)
-    child:SetWidth(FRAME_WIDTH - 28 - 4 - 28 - 4)
-    child:SetHeight(1)
-    scroll:SetScrollChild(child)
-    frame.scroll, frame.child = scroll, child
-    local textWidth = child:GetWidth() - 16
-
-    frame.title = CreateFontWithFallback(child, TITLE_FONTS)
-    frame.title:SetPoint("TOPLEFT", child, "TOPLEFT", 8, -8)
-    frame.title:SetWidth(textWidth)
-    frame.title:SetJustifyH("LEFT")
-    frame.title:SetTextColor(0, 0, 0)
-
-    -- Encadré noir comme le rang de GearQuest : emplacement + points gagnés.
-    frame.rankBox = CreateFrame("Frame", nil, child)
-    frame.rankBox:SetPoint("TOPLEFT", frame.title, "BOTTOMLEFT", 0, -8)
-    frame.rankBox:SetHeight(22)
-    local rankBg = frame.rankBox:CreateTexture(nil, "BACKGROUND")
-    rankBg:SetAllPoints()
-    rankBg:SetColorTexture(0, 0, 0, 1)
-    frame.rankBox.text = frame.rankBox:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    frame.rankBox.text:SetPoint("LEFT", 8, 0)
-    frame.rankBox:EnableMouse(true)
-    frame.rankBox:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText(L["Points gained"])
-        GameTooltip:AddLine(L["Item stats × your spec's weights in GearQuest, minus the points of the item you wear."], 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    frame.rankBox:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
-    -- Suite de quêtes : ce qu'il faut faire maintenant, puis toutes les étapes.
-    frame.nowHeader = CreateHeader(child, L["DO THIS NOW"])
-    frame.nowHeader:SetPoint("TOPLEFT", frame.rankBox, "BOTTOMLEFT", 0, -14)
-    frame.nowBody = CreateBody(child)
-    frame.nowBody:SetPoint("TOPLEFT", frame.nowHeader, "BOTTOMLEFT", 0, -6)
-    frame.nowBody:SetWidth(textWidth)
-
-    frame.arrowBtn = CreateFrame("Button", "GearAutopilotArrowButton", child, "UIPanelButtonTemplate")
-    frame.arrowBtn:SetSize(76, 20)
-    frame.arrowBtn:SetPoint("LEFT", frame.nowHeader, "LEFT", textWidth - 76, 0)
-    frame.arrowBtn:SetText(L["Arrow"])
-    frame.arrowBtn:SetScript("OnClick", function(self)
-        PointArrow(self.target)
-    end)
-    frame.arrowBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText(L["Arrow"])
-        GameTooltip:AddLine(L["Points an arrow at the place of this step (TomTom if installed, otherwise a pin on the map)."], 1, 1, 1, true)
-        if self.target and self.target.where then
-            GameTooltip:AddLine(self.target.where, 1, 0.82, 0, true)
-        end
-        GameTooltip:Show()
-    end)
-    frame.arrowBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
-    frame.mapBtn = CreateFrame("Button", "GearAutopilotMapButton", child, "UIPanelButtonTemplate")
-    frame.mapBtn:SetSize(76, 20)
-    frame.mapBtn:SetPoint("RIGHT", frame.arrowBtn, "LEFT", -4, 0)
-    frame.mapBtn:SetText(L["Map"])
-    frame.mapBtn:SetScript("OnClick", function(self)
-        OpenMapAt(self.target)
-    end)
-    frame.mapBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText(L["Map"])
-        GameTooltip:AddLine(L["Opens the world map on the place of this step, with a pin on it."], 1, 1, 1, true)
-        if self.target and self.target.where then
-            GameTooltip:AddLine(self.target.where, 1, 0.82, 0, true)
-        end
-        GameTooltip:Show()
-    end)
-    frame.mapBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
-    frame.pathHeader = CreateHeader(child, L["HOW TO GET IT"])
-    frame.pathHeader:SetPoint("TOPLEFT", frame.nowBody, "BOTTOMLEFT", 0, -14)
-    frame.pathBody = CreateBody(child)
-    frame.pathBody:SetPoint("TOPLEFT", frame.pathHeader, "BOTTOMLEFT", 0, -6)
-    frame.pathBody:SetWidth(textWidth)
-    frame.pathBody:SetSpacing(3)
-
-    frame.gainHeader = CreateHeader(child, L["GAIN"])
-    frame.gainHeader:SetPoint("TOPLEFT", frame.rankBox, "BOTTOMLEFT", 0, -14)
-    frame.gainBody = CreateBody(child)
-    frame.gainBody:SetPoint("TOPLEFT", frame.gainHeader, "BOTTOMLEFT", 0, -6)
-    frame.gainBody:SetWidth(textWidth)
-    -- Une ligne par stat : la stat à gauche, ses points à droite.
-    frame.gainRows = CreateFrame("Frame", nil, child)
-    frame.gainRows:SetPoint("TOPLEFT", frame.gainBody, "BOTTOMLEFT", 0, -2)
-    frame.gainRows:SetSize(textWidth, 1)
-    frame.gainRows.rows = {}
-
-    -- Pourquoi pas le #1 de GearQuest (seulement quand l'objectif n'est pas le #1).
-    frame.whyHeader = CreateHeader(child, L["WHY NOT GEARQUEST'S #1?"])
-    frame.whyHeader:SetPoint("TOPLEFT", frame.gainRows, "BOTTOMLEFT", 0, -14)
-    frame.whyBody = CreateBody(child)
-    frame.whyBody:SetPoint("TOPLEFT", frame.whyHeader, "BOTTOMLEFT", 0, -6)
-    frame.whyBody:SetWidth(textWidth)
-
-    frame.descHeader = CreateHeader(child, L["DESCRIPTION"])
-    frame.descHeader:SetPoint("TOPLEFT", frame.gainRows, "BOTTOMLEFT", 0, -14)
-    frame.descBody = CreateBody(child)
-    frame.descBody:SetPoint("TOPLEFT", frame.descHeader, "BOTTOMLEFT", 0, -6)
-    frame.descBody:SetWidth(textWidth)
-
-    -- Donjon (Dungeon Journal) : le lieu sur la carte et la page du journal.
-    frame.dungeonHeader = CreateHeader(child, L["DUNGEON"])
-    frame.dungeonHeader:SetPoint("TOPLEFT", frame.descBody, "BOTTOMLEFT", 0, -14)
-    frame.dungeonBody = CreateBody(child)
-    frame.dungeonBody:SetPoint("TOPLEFT", frame.dungeonHeader, "BOTTOMLEFT", 0, -6)
-    frame.dungeonBody:SetWidth(textWidth)
-
-    frame.journalBtn = CreateFrame("Button", "GearAutopilotJournalButton", child, "UIPanelButtonTemplate")
-    frame.journalBtn:SetSize(76, 20)
-    frame.journalBtn:SetPoint("LEFT", frame.dungeonHeader, "LEFT", textWidth - 76, 0)
-    frame.journalBtn:SetText(L["Journal"])
-    frame.journalBtn:SetScript("OnClick", function(self)
-        ns.Journal.Open(self.info)
-    end)
-    frame.journalBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText(L["Journal"])
-        if self.info and self.info.boss then
-            GameTooltip:AddLine(L["Opens Dungeon Journal on the boss that drops this item."], 1, 1, 1, true)
-        else
-            GameTooltip:AddLine(L["Opens Dungeon Journal on this dungeon."], 1, 1, 1, true)
-        end
-        GameTooltip:Show()
-    end)
-    frame.journalBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
-    frame.placeBtn = CreateFrame("Button", "GearAutopilotPlaceButton", child, "UIPanelButtonTemplate")
-    frame.placeBtn:SetSize(76, 20)
-    frame.placeBtn:SetPoint("RIGHT", frame.journalBtn, "LEFT", -4, 0)
-    frame.placeBtn:SetText(L["Location"])
-    frame.placeBtn:SetScript("OnClick", function(self)
-        if self.info then
-            ns.Journal.ShowLocation(self.info.key)
-        end
-    end)
-    frame.placeBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText(L["Location"])
-        GameTooltip:AddLine(L["Shows the dungeon entrance on the world map, like “Show Location” in Dungeon Journal."], 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    frame.placeBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
-    -- Route des quêtes du donjon : seulement s'il reste une quête à prendre.
-    frame.routeBtn = CreateFrame("Button", "GearAutopilotRouteButton", child, "UIPanelButtonTemplate")
-    frame.routeBtn:SetSize(210, 22)
-    frame.routeBtn:SetPoint("TOPLEFT", frame.dungeonBody, "BOTTOMLEFT", 0, -8)
-    frame.routeBtn:SetScript("OnClick", function(self)
-        GameTooltip:Hide()
-        if self.key then
-            ns.Journal.ToggleRoute(self.key)
-        end
-    end)
-    frame.routeBtn:SetScript("OnEnter", function(self)
-        local route = self.route
-        if not route then
-            return
-        end
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        if route.on then
-            GameTooltip:SetText(L["Stop the quest route"])
-            GameTooltip:AddLine(L["Dungeon Journal's arrow stops guiding you."], 1, 1, 1, true)
-        else
-            GameTooltip:SetText(L["Start the quest route"])
-            GameTooltip:AddLine(L["Dungeon Journal's arrow guides you to pick up the quests of this dungeon before you go in. It replaces the route in progress, if any."], 1, 1, 1, true)
-        end
-        if #route.quests > 0 then
-            GameTooltip:AddLine(L["Quests to pick up:"], 1, 0.82, 0)
-            for _, name in ipairs(route.quests) do
-                GameTooltip:AddLine("- " .. name, 1, 1, 1, true)
-            end
-        end
-        GameTooltip:Show()
-    end)
-    frame.routeBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-    ns.Journal.OnRouteChange(function()
-        C_Timer.After(0, Render)
-    end)
-
-    frame.rewardHeader = CreateHeader(child, L["REWARD"])
-    frame.rewardHeader:SetPoint("TOPLEFT", frame.descBody, "BOTTOMLEFT", 0, -14)
-    frame.reward = CreateRewardButton(child)
-    frame.reward:SetPoint("TOPLEFT", frame.rewardHeader, "BOTTOMLEFT", 0, -8)
-    frame.reward:SetWidth(textWidth)
-
-    frame.note = CreateBody(child)
-    frame.note:SetPoint("TOPLEFT", frame.reward, "BOTTOMLEFT", 0, -10)
-    frame.note:SetWidth(textWidth)
-    frame.note:SetTextColor(0.25, 0.18, 0.1)
-
-    frame.empty = CreateBody(child)
-    frame.empty:SetPoint("TOPLEFT", frame.title, "BOTTOMLEFT", 0, -10)
-    frame.empty:SetWidth(textWidth)
-
-    -- Boutons du bas.
-    frame.trackBtn = CreateFrame("Button", "GearAutopilotTrackButton", frame, "UIPanelButtonTemplate")
-    frame.trackBtn:SetSize(100, 22)
-    frame.trackBtn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 14, 12)
-    frame.trackBtn:SetText(L["Track"])
-    frame.trackBtn:SetScript("OnClick", function()
-        local result = state.results and state.results[state.index]
-        if result and result.entry.id then
-            GQCall("Log", "TrackHunt", result.entry.id)
-            Render()
-        end
-    end)
-
-    -- Retirer : même fonction que le bouton "Remove" de GearQuest. L'objet
-    -- est ajouté à la liste des objets retirés de GearQuest, et on passe au
-    -- suivant de sa liste. Pour le remettre : bouton "Restore" dans GearQuest.
-    frame.removeBtn = CreateFrame("Button", "GearAutopilotRemoveButton", frame, "UIPanelButtonTemplate")
-    frame.removeBtn:SetSize(96, 22)
-    frame.removeBtn:SetPoint("LEFT", frame.trackBtn, "RIGHT", 4, 0)
-    frame.removeBtn:SetText(L["Remove"])
-    frame.removeBtn:SetScript("OnClick", function()
-        local result = state.results and state.results[state.index]
-        if not (result and HasGQ("Log", "RemoveHunt")) then
-            return
-        end
-        local index = state.index
-        GQCall("Log", "RemoveHunt", result.entry)
-        Refresh()
-        -- Reste à la même position dans la liste des objectifs.
-        state.index = math.max(1, math.min(index, #(state.results or {})))
-        Render()
-    end)
-    frame.removeBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText(L["Remove"])
-        GameTooltip:AddLine(L["The objective is removed, like “Remove” in GearQuest. You can bring it back with “Restore” in GearQuest."], 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    frame.removeBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
-
-    frame.openBtn = CreateFrame("Button", "GearAutopilotOpenButton", frame, "UIPanelButtonTemplate")
-    frame.openBtn:SetSize(170, 22)
-    frame.openBtn:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -14, 12)
-    frame.openBtn:SetText(L["Open in GearQuest"])
-    frame.openBtn:SetScript("OnClick", function()
-        OpenInGearQuest(state.results and state.results[state.index])
-    end)
-
-    frame:SetScript("OnShow", function()
+-- La fenêtre est dans Window.lua : voici ce qu'elle utilise d'ici.
+ns.view = {
+    state = state, StatDiffRows = StatDiffRows, DescriptionText = DescriptionText, MainDropLine = MainDropLine,
+    BuildPath = BuildPath, IsTracked = IsTracked, PointArrow = PointArrow, OpenMapAt = OpenMapAt,
+    ApplyPosition = ApplyPosition, SavePosition = SavePosition, ToggleProfessions = Prof.TogglePanel,
+    -- Les points du passif de l'objet montré, s'ils sont comptés.
+    ProcPart = function(result)
+        local ok, parts = pcall(ItemParts, result.targetLink, result.slotName, result.entry.itemId)
+        return ok and parts and parts.proc and parts.proc.points or nil
+    end,
+    StatsMissing = function()
+        return Catalog.loaded == false
+    end,
+    OnShow = function()
+        state.started = true
         state.index = 1
         state.infoRefreshes = 0
         SetGlow(false)
-        Refresh()
-    end)
-
-    UI = frame
-    return frame
-end
-
-local function SetDetailShown(frame, shown)
-    for _, key in ipairs({ "rankBox", "gainHeader", "gainBody", "gainRows", "descHeader", "descBody", "rewardHeader", "reward", "note" }) do
-        frame[key]:SetShown(shown)
-    end
-    frame.empty:SetShown(not shown)
-    if not shown then
-        frame.whyHeader:Hide()
-        frame.whyBody:Hide()
-        for _, key in ipairs({ "nowHeader", "nowBody", "arrowBtn", "mapBtn", "pathHeader", "pathBody", "dungeonHeader", "dungeonBody", "placeBtn", "journalBtn", "routeBtn" }) do
-            frame[key]:Hide()
+        -- Rien n'a changé depuis le dernier calcul : on montre son résultat.
+        if state.signature == ns.Signature() and state.bags == ns.Hours.BagKey() and not state.waiting and not state.message and (state.results or state.job) then
+            Render()
+        else
+            Refresh()
         end
-    end
-end
+    end,
+}
 
--- Les blocs "à faire maintenant" et "comment l'obtenir", entre l'encadré des
--- points et GAIN. path = nil : rien à montrer, GAIN remonte.
-local function SetPath(frame, path)
-    local shown = path ~= nil
-    for _, key in ipairs({ "nowHeader", "nowBody", "pathHeader", "pathBody" }) do
-        frame[key]:SetShown(shown)
-    end
-    frame.gainHeader:ClearAllPoints()
-    -- Flèche et carte : seulement quand l'étape a un lieu sur une carte.
-    local target = shown and path.target or nil
-    for _, button in ipairs({ frame.arrowBtn, frame.mapBtn }) do
-        button.target = target
-        button:SetShown(target ~= nil)
-    end
-    if not shown then
-        frame.gainHeader:SetPoint("TOPLEFT", frame.rankBox, "BOTTOMLEFT", 0, -14)
-        return
-    end
-    frame.nowBody:SetText(table.concat(path.now, "\n"))
-    frame.pathBody:SetText(PathLinesText(path.lines))
-    frame.gainHeader:SetPoint("TOPLEFT", frame.pathBody, "BOTTOMLEFT", 0, -14)
-end
-
--- Les lignes de stats de GAIN : texte à gauche, points alignés à droite.
-local GAIN_POINTS_WIDTH = 74
-
-local function SetGainRows(frame, lines)
-    local box = frame.gainRows
-    local width = box:GetWidth()
-    local y = 0
-    for i, line in ipairs(lines) do
-        local row = box.rows[i]
-        if not row then
-            row = { left = CreateBody(box), right = CreateBody(box) }
-            row.right:SetJustifyH("RIGHT")
-            row.right:SetWordWrap(false)
-            box.rows[i] = row
-        end
-        row.left:SetWidth(width - GAIN_POINTS_WIDTH - 6)
-        row.right:SetWidth(GAIN_POINTS_WIDTH)
-        row.left:ClearAllPoints()
-        row.left:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -y)
-        row.right:ClearAllPoints()
-        row.right:SetPoint("TOPRIGHT", box, "TOPRIGHT", 0, -y)
-        row.left:SetText(line.left)
-        row.right:SetText(line.right or "")
-        row.left:Show()
-        row.right:Show()
-        y = y + math.max(row.left:GetStringHeight() or 0, row.right:GetStringHeight() or 0, 12) + 2
-    end
-    for i = #lines + 1, #box.rows do
-        box.rows[i].left:Hide()
-        box.rows[i].right:Hide()
-    end
-    box:SetHeight(math.max(1, y))
-end
-
--- La section "pourquoi pas le #1" s'affiche entre GAIN et DESCRIPTION.
-local function SetWhyLines(frame, lines)
-    local shown = #lines > 0
-    frame.whyHeader:SetShown(shown)
-    frame.whyBody:SetShown(shown)
-    frame.whyBody:SetText(shown and table.concat(lines, "\n") or "")
-    frame.descHeader:ClearAllPoints()
-    frame.descHeader:SetPoint("TOPLEFT", shown and frame.whyBody or frame.gainRows, "BOTTOMLEFT", 0, -14)
-end
-
-local function FitChildHeightNow(frame, lastRegion)
-    local top = frame.child:GetTop()
-    local bottom = lastRegion:GetBottom()
-    if top and bottom then
-        frame.child:SetHeight(math.max(1, top - bottom + 12))
-    else
-        frame.child:SetHeight(600)
-    end
-end
-
-local function FitChildHeight(frame, lastRegion)
-    FitChildHeightNow(frame, lastRegion)
-    -- La mise en page des textes n'est pas toujours finie dans la même image.
-    C_Timer.After(0, function()
-        FitChildHeightNow(frame, lastRegion)
-    end)
+local function BuildUI()
+    UI = UI or ns.Window.Build()
+    return UI
 end
 
 Render = function()
-    local frame = UI
-    if not frame or not frame:IsShown() then
-        return
-    end
-    local results = state.results or {}
-    local count = #results
-
-    if state.message or count == 0 then
-        SetDetailShown(frame, false)
-        frame.prev:Disable()
-        frame.next:Disable()
-        frame.trackBtn:Disable()
-        frame.removeBtn:Disable()
-        frame.openBtn:Disable()
-        if state.message then
-            frame.navText:SetText("")
-            frame.title:SetText(L["GEARQUEST NOT FOUND"])
-            frame.empty:SetText(state.message)
-        elseif state.pending then
-            frame.navText:SetText(L["Loading…"])
-            frame.title:SetText(L["LOADING"])
-            frame.empty:SetText(L["GearQuest's recommended items are loading. The window updates by itself."])
-        else
-            frame.navText:SetText(L["No objective"])
-            frame.title:SetText(L["ALL UP TO DATE"])
-            frame.empty:SetText(L["None of GearQuest's top items beats your current gear."])
-        end
-        FitChildHeight(frame, frame.empty)
-        return
-    end
-
-    state.index = math.max(1, math.min(state.index, count))
-    local result = results[state.index]
-    local entry = result.entry
-
-    frame.prev:SetEnabled(state.index > 1)
-    frame.next:SetEnabled(state.index < count)
-    if state.index == 1 then
-        frame.navText:SetText(L["Main objective (1 / %d)"]:format(count))
-    else
-        frame.navText:SetText(L["Objective %d / %d"]:format(state.index, count))
-    end
-
-    SetDetailShown(frame, true)
-    frame.title:SetText(ItemName(entry, result.targetLink):upper())
-
-    frame.rankBox.text:SetText(SlotLabel(result.slotName) .. "  ·  |cffffd100+" .. FormatNumber(result.gain) .. " pts|r")
-    frame.rankBox:SetWidth((frame.rankBox.text:GetStringWidth() or 120) + 16)
-
-    local path = BuildPath(entry, result.targetLink)
-    SetPath(frame, path)
-
-    -- Gain : ce qu'il remplace, puis les stats gagnées et perdues.
-    local replaced = {}
-    for i = 1, #result.baseLinks do
-        local link = result.baseLinks[i]
-        if link then
-            replaced[#replaced + 1] = Suffix.WornName(link) or "?"
-        end
-    end
-    local gainText = #replaced > 0 and L["Replaces: %s"]:format(table.concat(replaced, " + ")) or L["Empty slot"]
-    -- Boss rare : le gain affiché est divisé, on donne aussi le gain réel.
-    local odds = ns.RareBossOdds(entry)
-    if odds < 1 and result.rawGain then
-        local times = math.floor(1 / odds + 0.5)
-        gainText = gainText .. "\n" .. L["Rare boss, in the dungeon about 1 time in %d: the gain counts ÷%d (+%s pts once worn)."]
-            :format(times, times, FormatNumber(result.rawGain))
-    end
-    -- Deux-mains contre arme à une main + main gauche : le choix fait.
-    if result.handNote then
-        gainText = gainText .. "\n" .. result.handNote
-    end
-    frame.gainBody:SetText(gainText)
-    local statRows, unknownLabels = StatDiffRows(result)
-    local statsLoading = statRows == nil
-    if statsLoading then
-        statRows = { { left = L["(stats loading)"] } }
-    end
-    SetGainRows(frame, statRows)
-
-    SetWhyLines(frame, SkippedLines(result))
-
-    local description = DescriptionText(entry, path ~= nil)
-    local dropLine = MainDropLine(entry)
-    if dropLine then
-        description = description ~= "" and (description .. "\n" .. dropLine) or dropLine
-    end
-    frame.descBody:SetText(description)
-
-    -- Donjon connu de Dungeon Journal : section DONJON avant la récompense.
-    local journal = ns.Journal.ForEntry(entry, path and path.dungeon)
-    for _, key in ipairs({ "dungeonHeader", "dungeonBody", "journalBtn" }) do
-        frame[key]:SetShown(journal ~= nil)
-    end
-    frame.placeBtn:SetShown(journal ~= nil and ns.Journal.Entrance(journal.key) ~= nil)
-    frame.placeBtn.info, frame.journalBtn.info = journal, journal
-    frame.dungeonBody:SetText(journal and table.concat(ns.Journal.Lines(journal), "\n") or "")
-    local route = journal and ns.Journal.Route(journal.key)
-    frame.routeBtn.key, frame.routeBtn.route = journal and journal.key, route
-    frame.routeBtn:SetShown(route ~= nil)
-    if route then
-        frame.routeBtn:SetText(route.on and L["Stop the quest route"] or L["Start the quest route (%d)"]:format(#route.quests))
-    end
-    frame.rewardHeader:ClearAllPoints()
-    frame.rewardHeader:SetPoint("TOPLEFT", route and frame.routeBtn or journal and frame.dungeonBody or frame.descBody, "BOTTOMLEFT", 0, -14)
-
-    -- Récompense : icône + nom, bordure à la couleur de la qualité.
-    local reward = frame.reward
-    reward.result = result
-    reward.name:SetText(ItemName(entry, result.targetLink))
-    local icon = (GetItemIcon and GetItemIcon(entry.itemId))
-        or (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(entry.itemId))
-    reward.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-    local _, _, quality = GetItemInfo(result.targetLink)
-    local color = quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
-    if color then
-        reward.iconBorder:SetVertexColor(color.r, color.g, color.b)
-        reward.iconBorder:Show()
-    else
-        reward.iconBorder:Hide()
-    end
-
-    -- Ce que les points ne comptent pas : effet spécial, stats inconnues,
-    -- catalogue de GearQuest absent.
-    local notes = {}
-    if type(entry.proc) == "string" and entry.proc ~= "" then
-        local ok, parts = pcall(ItemParts, result.targetLink, result.slotName, entry.itemId)
-        local proc = ok and parts and parts.proc
-        local title = L["Special effect not counted in the points:"]
-        if proc then
-            title = L["Special effect, estimated at %s pts with GearQuest's rules:"]:format(FormatNumber(proc.points))
-        end
-        notes[#notes + 1] = title .. "\n" .. TL(entry.proc)
-    end
-    if unknownLabels and #unknownLabels > 0 then
-        notes[#notes + 1] = L["Stats not counted in the points (unknown to Gear Autopilot): %s. Click the speech bubble at the top of the window to tell the author."]
-            :format(table.concat(unknownLabels, ", "))
-    end
-    if Catalog.loaded == false then
-        notes[#notes + 1] = L["GearQuest's item stats are not loaded: the points come from the game's stats, and some may be missing. Turn on “GearQuest Forever: Item Stats” in the AddOns list of the character screen."]
-    end
-    frame.note:SetText(table.concat(notes, "\n\n"))
-
-    local tracked = IsTracked(entry)
-    frame.trackBtn:SetText(tracked and L["Tracked"] or L["Track"])
-    frame.trackBtn:SetEnabled(not tracked and entry.id ~= nil and HasGQ("Log", "TrackHunt"))
-    frame.removeBtn:SetEnabled(HasGQ("Log", "RemoveHunt") and HasGQ("Data", "EntryListKey"))
-    frame.openBtn:SetEnabled(HasGQ("Log", "SelectHunt") and entry.id ~= nil)
-
-    state.incomplete = GetItemInfo(result.targetLink) == nil or statsLoading
-    for i = 1, #result.baseLinks do
-        if result.baseLinks[i] and not GetItemInfo(result.baseLinks[i]) then
-            state.incomplete = true
-        end
-    end
-    local key = result.slotName .. ":" .. result.targetLink
-    if key ~= state.renderedKey then
-        state.renderedKey = key
-        frame.scroll:SetVerticalScroll(0)
-    end
-    FitChildHeight(frame, frame.note:GetText() ~= "" and frame.note or frame.reward)
+    ns.Window.Render()
 end
 
 ---------------------------------------------------------------------------
@@ -5024,14 +3580,14 @@ local ldbObject
 local glowing = false
 
 local function ResultKey(result)
-    return result and (result.slotName .. ":" .. result.targetLink) or nil
+    return result and result.key or nil
 end
 
 local function FillLauncherTooltip(tooltip)
     tooltip:AddLine("Gear Autopilot")
     local best = state.results and state.results[1]
     if best then
-        tooltip:AddLine(L["Objective: %s (+%s pts)"]:format(ItemName(best.entry, best.targetLink), FormatNumber(best.gain)), 1, 0.82, 0)
+        tooltip:AddLine(L["Objective: %s (%s)"]:format(ns.HoursUI.Title(best), ns.HoursUI.RateText(best.rate)), 1, 0.82, 0)
         if glowing then
             tooltip:AddLine(L["New objective!"], 0.2, 1, 0.2)
         end
@@ -5057,7 +3613,7 @@ end
 local function OnLauncherClick(button)
     if button == "RightButton" then
         local best = state.results and state.results[1]
-        if best then
+        if best and not best.enchant then
             SetGlow(false)
             OpenInGearQuest(best)
             return
@@ -5072,7 +3628,7 @@ local function UpdateLauncherText()
     end
     local best = state.results and state.results[1]
     if best then
-        ldbObject.text = "+" .. FormatNumber(best.gain) .. " pts"
+        ldbObject.text = ns.HoursUI.RateText(best.rate)
     elseif state.results then
         ldbObject.text = L["Up to date"]
     else
@@ -5261,8 +3817,9 @@ end
 local function Announce(best)
     SetGlow(true)
     if DB().notify then
-        Print(L["New main objective: %s (+%s pts, %s)."]:format(
-            ItemChatLink(best.entry, best.targetLink), FormatNumber(best.gain), SlotLabel(best.slotName)))
+        Print(L["New main objective: %s (%s)."]:format(
+            (best.kind == "run" or best.enchant) and ns.HoursUI.Title(best) or ItemChatLink(best.entry, best.targetLink),
+            ns.HoursUI.RateText(best.rate)))
     end
 end
 
@@ -5291,7 +3848,68 @@ local function CheckNewObjective()
     end
 end
 
+-- Le niveau et l'expérience du joueur : s'ils n'ont pas bougé, ouvrir la
+-- fenêtre ne relance pas le calcul. L'équipement, les prix, les quêtes et les
+-- réglages le relancent déjà eux-mêmes. Au niveau maximum, l'expérience ne bouge
+-- plus : la réputation et la sortie d'un donjon la remplacent (state.moves).
+function ns.Signature()
+    return ("%s:%s:%s:%s"):format(tostring(UnitLevel("player")), tostring(UnitXP and UnitXP("player")), state.moves or 0,
+        ns.Enchants and ns.Enchants.Key() or "")
+end
+
+-- En combat, en donjon ou en raid : rien en arrière-plan.
+local function Busy()
+    return InCombatLockdown and InCombatLockdown() or IsInInstance and IsInInstance() or false
+end
+
+local function FinishRefresh(ok, results, pending)
+    if not ok then
+        NoteError("GearAutopilot:Hours", results)
+        state.results, state.pending = {}, false
+        state.message = L["The time estimate failed. Click the speech bubble at the top of the window to send the error to the author: the report is already written."]
+        Render()
+        ns.UpdateLauncherText()
+        return
+    end
+    -- Garde l'objet affiché s'il est toujours dans la liste.
+    local previous = not state.toFirst and state.results and state.results[state.index]
+    state.results, state.pending, state.toFirst = results, pending, false
+    state.bags = ns.Hours.BagKey()
+    state.index = 1
+    if previous then
+        for i, result in ipairs(results) do
+            if result.key == previous.key then
+                state.index = i
+                -- Dans un donjon, garde aussi l'objet choisi.
+                for j, item in ipairs(result.items) do
+                    if item.cand.targetLink == previous.targetLink then
+                        ns.Hours.Select(result, j)
+                        break
+                    end
+                end
+                break
+            end
+        end
+    end
+    Render()
+    ns.UpdateLauncherText()
+    CheckNewObjective()
+end
+
+-- Rien n'est calculé avant la première ouverture de la fenêtre : se connecter
+-- ou recharger l'interface ne ralentit pas le jeu, même en plein raid. Ensuite,
+-- le calcul se fait par petits morceaux, et attend la fin du combat ou du donjon
+-- si la fenêtre est fermée.
 Refresh = function(attempt, chain)
+    if not state.started then
+        return
+    end
+    local shown = UI and UI:IsShown()
+    if Busy() and not shown then
+        state.job, state.waiting = nil, true
+        return
+    end
+    state.waiting = false
     if not attempt then
         -- Nouveau calcul : les essais en attente d'un calcul précédent s'arrêtent.
         attempt = 1
@@ -5300,40 +3918,64 @@ Refresh = function(attempt, chain)
     end
     local gq, err = GetGQ()
     if not gq then
+        state.job = nil
         state.results, state.pending, state.message = {}, false, err
         Render()
         ns.UpdateLauncherText()
         return
     end
     state.message = nil
+    state.signature = ns.Signature()
     if attempt == 1 then
         scoreCache = {}
         weightsCache = nil
     end
+    ns.QuickScoreReset()
 
-    local previous = state.results and state.results[state.index]
-    local results, pending = Evaluate()
-    state.results, state.pending = results, pending
-
-    -- Garde l'objet affiché s'il est toujours dans la liste.
-    state.index = 1
-    if previous then
-        for i, result in ipairs(results) do
-            if result.targetLink == previous.targetLink and result.slotName == previous.slotName then
-                state.index = i
-                break
+    local job = coroutine.create(ns.Hours.Evaluate)
+    state.job = job
+    local function Step()
+        if state.job ~= job then
+            return
+        end
+        -- Le premier calcul, que le joueur attend, va plus vite.
+        ns.Hours.StartSlice(not state.results and 14 or 5)
+        local ok, results, pending = coroutine.resume(job)
+        if ok and coroutine.status(job) ~= "dead" then
+            if not state.results then
+                Render()
             end
+            C_Timer.After(0, Step)
+            return
+        end
+        state.job = nil
+        FinishRefresh(ok, results, pending)
+        if ok and pending and attempt < MAX_RETRIES then
+            C_Timer.After(1.5, function()
+                if chain == state.chain then
+                    Refresh(attempt + 1, chain)
+                end
+            end)
         end
     end
-    Render()
-    ns.UpdateLauncherText()
-    CheckNewObjective()
-
-    if pending and attempt < MAX_RETRIES then
-        C_Timer.After(1.5, function()
-            if chain == state.chain then
-                Refresh(attempt + 1, chain)
+    if state.results then
+        Step()
+    else
+        -- D'abord afficher la fenêtre et son message, puis calculer.
+        ns.Hours.progress = 0
+        Render()
+        -- Puis charger les deux gros modules, un par image, hors du calcul.
+        C_Timer.After(0.05, function()
+            if state.job ~= job then
+                return
             end
+            Catalog.Row(6948)
+            C_Timer.After(0, function()
+                if state.job == job then
+                    ns.AtlasLootReady()
+                    C_Timer.After(0, Step)
+                end
+            end)
         end)
     end
 end
@@ -5758,7 +4400,7 @@ end
 do
 local CURSEFORGE_URL = "https://www.curseforge.com/wow/addons/gear-autopilot/comments"
 local GITHUB_URL = "https://github.com/NicolasMarafetti/GearAutopilot/issues/new"
-local OTHER_ADDONS = { "Questie", "QuestieDB", "TomTom", "AtlasLootClassic", "ForeverDungeonJournal" }
+local OTHER_ADDONS = { "Questie", "QuestieDB", "TomTom", "AtlasLootClassic", "ForeverDungeonJournal", "TradeSkillMaster" }
 local MAX_LUA_ERRORS = 5
 local MAX_REPORT_IN_URL = 1800
 local isAddOnLoaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
@@ -5811,6 +4453,9 @@ local function OnOff(value)
     return value and L["on"] or L["off"]
 end
 
+-- Ouvert depuis un objet sans estimation : leur liste passe en premier.
+local itemsFirst = false
+
 local function Report()
     local lines = {}
     local function Add(text)
@@ -5837,10 +4482,34 @@ local function Report()
     end
     Add(L["Other add-ons: %s"]:format(#others > 0 and table.concat(others, ", ") or L["none"]))
 
+    local function AddItems()
+        local rows = {}
+        for _, row in ipairs(ns.Hours.unknown or {}) do
+            if not row.ask then
+                local entry = row.cand.entry
+                local fact = GQCall("Data", "GetItemFact", entry.itemId)
+                rows[#rows + 1] = ("  %d %s (%s)"):format(entry.itemId, type(fact) == "table" and fact.name or ItemName(entry, row.cand.targetLink),
+                    tostring(entry.questName or entry.npc or entry.zone or entry.sourceType))
+            end
+        end
+        if #rows > 0 then
+            Add(L["Items without a time estimate: %d"]:format(#rows))
+            for _, text in ipairs(rows) do
+                Add(text)
+            end
+        end
+    end
+    if itemsFirst then
+        AddItems()
+    end
+
     local best = state.results and state.results[1]
     if best and best.entry and best.entry.itemId then
-        Add(L["Main objective: %s (item %d, %s, +%s pts)"]:format(ItemName(best.entry, best.targetLink or best.entry.itemId),
-            best.entry.itemId, tostring(best.slotName), FormatNumber(best.gain or 0)))
+        Add(L["Main objective: %s (item %d, %s, +%s pts)"]:format(ns.HoursUI.Title(best),
+            best.entry.itemId, tostring(best.slotName), FormatNumber(best.gain or 0)) .. " – " .. ns.HoursUI.RateText(best.rate))
+        local options = ns.Hours.Options()
+        Add(("%s %s - %d%%%s - %d/%d/%d/%d min - %s"):format(L["Gold per hour:"], tostring(options.gold or "?"), options.share,
+            options.solo and " (solo)" or "", options.dungeon, options.monastery, options.depths, options.quest, ns.Hours.BonusBG()))
     else
         Add(L["Main objective: %s"]:format(state.message or L["none"]))
     end
@@ -5883,6 +4552,44 @@ local function Report()
         for _, text in ipairs(luaErrorOrder) do
             local count = luaErrors[text]
             Add("  Lua : " .. text .. (count > 1 and (" (x" .. count .. ")") or ""))
+        end
+    end
+    if not itemsFirst then
+        AddItems()
+    end
+
+    -- Les étapes proposées et l'équipement final : de quoi juger les conseils.
+    local steps = state.results or {}
+    if #steps > 0 then
+        Add(L["Steps: %d"]:format(#steps))
+        for i, step in ipairs(steps) do
+            local names = {}
+            for j, item in ipairs(step.items) do
+                if j > 4 then
+                    names[#names + 1] = "+" .. (#step.items - 4)
+                    break
+                end
+                names[#names + 1] = ("%s [%s] +%s"):format(step.enchant and ns.HoursUI.Title(step) or ItemName(item.cand.entry, item.cand.targetLink),
+                    item.cand.slotName, FormatNumber(item.cand.gain))
+            end
+            local copper = step.kind == "single" and step.way and step.way.copper
+            local worn = step.kind == "single" and step.items[1].cand.baseLinks[1]
+            Add(("  %d. %s%s%s - %s - %s%s%s"):format(i, step.level and ("(%d) "):format(step.level) or "", step.kind == "run" and ns.HoursUI.Title(step) .. ": " or "", table.concat(names, ", "),
+                ns.HoursUI.RateText(step.rate), ns.HoursUI.Duration(step.hours), copper and " - " .. ns.HoursUI.Gold(copper) or "",
+                worn and " <- " .. (Suffix.WornName(worn) or "?") or ""))
+        end
+        local goal = ns.Hours.destination
+        if goal then
+            Add(L["Final gear: %s / %s points (%d%%)."]:format(FormatNumber(goal.now), FormatNumber(goal.goal),
+                goal.goal > 0 and math.floor(goal.now / goal.goal * 100) or 0))
+            for _, row in ipairs(goal.rows) do
+                Add(("  %s: %s%s"):format(row.slotName, row.cand and ItemName(row.cand.entry, row.cand.targetLink)
+                    .. (row.enchant and " + " .. ns.Enchants.ShortName(row.enchant) or "")
+                    or row.link and Suffix.WornName(row.link) or "-", row.cand and " - " .. ns.HoursUI.Duration(row.hours) or " (=)"))
+            end
+            for id, text in pairs(ns.Enchants and ns.Enchants.unread or {}) do
+                Add(("  Enchant %d ? %s"):format(id, text))
+            end
         end
     end
     return table.concat(lines, "\n"), version
@@ -5987,14 +4694,8 @@ local function BuildFeedbackFrame()
     frame:RegisterForDrag("LeftButton")
     frame:SetScript("OnDragStart", frame.StartMoving)
     frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
-    local bg = frame:CreateTexture(nil, "BACKGROUND", nil, -8)
-    bg:SetAllPoints()
-    bg:SetColorTexture(PANEL_BG[1], PANEL_BG[2], PANEL_BG[3], PANEL_BG[4])
-    ApplyMetalEdge(frame, 16)
+    ns.Theme.Dress(frame)
     tinsert(UISpecialFrames, frame:GetName())
-
-    local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
-    close:SetPoint("TOPRIGHT", 2, 2)
 
     local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", 16, -14)
@@ -6033,20 +4734,14 @@ local function BuildFeedbackFrame()
     CopyBox(report)
     frame.report = report
 
-    local refresh = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    refresh:SetSize(150, 22)
-    refresh:SetPoint("BOTTOMLEFT", 14, 14)
-    refresh:SetText(L["Update the report"])
-    refresh:SetScript("OnClick", function()
+    local refresh = ns.Theme.Button(frame, L["Update the report"], { height = 24 }, function()
         ns.FillFeedback()
     end)
-    local done = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    done:SetSize(100, 22)
-    done:SetPoint("BOTTOMRIGHT", -14, 14)
-    done:SetText(CLOSE or L["Close"])
-    done:SetScript("OnClick", function()
+    refresh:SetPoint("BOTTOMLEFT", 14, 12)
+    local done = ns.Theme.Button(frame, CLOSE or L["Close"], { height = 24, primary = true }, function()
         frame:Hide()
     end)
+    done:SetPoint("BOTTOMRIGHT", -14, 12)
     frame.copied = frame:CreateFontString(nil, "OVERLAY", "GameFontGreen")
     frame.copied:SetPoint("BOTTOM", 0, 19)
     frame.copied:SetText(L["Copied!"])
@@ -6072,8 +4767,10 @@ function ns.FillFeedback()
     SetCopyText(feedbackFrame.report, report)
 end
 
--- Ouvre la fenêtre (bulle de la fenêtre, panneau d'options).
-function ns.OpenFeedback()
+-- Ouvre la fenêtre (bulle de la fenêtre, panneau d'options, signalement d'un
+-- objet sans estimation).
+function ns.OpenFeedback(items)
+    itemsFirst = items == true
     if not feedbackFrame then
         feedbackFrame = BuildFeedbackFrame()
     end
@@ -6147,8 +4844,15 @@ local function Heading(panel, anchor, y, text)
 end
 
 local function BuildOptionsPanel()
-    local panel = CreateFrame("Frame", "GearAutopilotOptionsPanel")
-    panel.name = "Gear Autopilot"
+    -- Trop de réglages pour la hauteur du panneau : ils défilent.
+    local outer = CreateFrame("Frame", "GearAutopilotOptionsPanel")
+    outer.name = "Gear Autopilot"
+    local scroll = CreateFrame("ScrollFrame", "GearAutopilotOptionsScroll", outer, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 0, -4)
+    scroll:SetPoint("BOTTOMRIGHT", -28, 4)
+    local panel = CreateFrame("Frame", nil, scroll)
+    panel:SetSize(620, 900)
+    scroll:SetScrollChild(panel)
     panel.boxes = {}
 
     local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
@@ -6160,7 +4864,7 @@ local function BuildOptionsPanel()
     intro:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     intro:SetWidth(590)
     intro:SetJustifyH("LEFT")
-    intro:SetText(L["Shows your best next upgrade among GearQuest Forever's top picks, ranked by real stat gain."])
+    intro:SetText(L["Shows what to do next to improve your gear the fastest: the dungeon, purchase, battleground or quest that gives the most points per hour."])
 
     local function Add(box)
         panel.boxes[#panel.boxes + 1] = box
@@ -6178,8 +4882,12 @@ local function BuildOptionsPanel()
             Refresh()
         end))
 
+    -- Gain par heure (HoursUI.lua)
+    heading = Heading(panel, quests.note, -18, L["Points per hour"])
+    local lastHours = ns.HoursUI.BuildOptions(panel, heading, OptionBox, Add)
+
     -- Affichage
-    heading = Heading(panel, quests.note, -18, L["Display"])
+    heading = Heading(panel, lastHours, -18, L["Display"])
     local alerts = Add(OptionBox(panel, heading, -6,
         L["Upgrade alerts"],
         L["When your main objective changes: a message in the chat and a glowing minimap icon."],
@@ -6211,8 +4919,21 @@ local function BuildOptionsPanel()
             end
         end))
 
+    -- Add-ons recommandés (Recommended.lua)
+    heading = Heading(panel, minimap.note, -18, L["Recommended add-ons"])
+    local remind = Add(OptionBox(panel, heading, -6,
+        L["Tell me at login when one is missing"],
+        L["They make the estimates more precise: prices, drop chances, durations."],
+        ns.Recommended.Reminding, ns.Recommended.SetReminding))
+    local seeList = PanelButton(panel, L["See the list"], 190, function()
+        CloseGameOptions()
+        ns.Recommended.Open()
+    end)
+    seeList:SetPoint("TOPLEFT", remind.note, "BOTTOMLEFT", 0, -6)
+
     -- Fenêtre
-    heading = Heading(panel, minimap.note, -18, L["Window"])
+    heading = Heading(panel, seeList, -18, L["Window"])
+    heading:SetPoint("TOPLEFT", seeList, "BOTTOMLEFT", -30, -18)
     local open = PanelButton(panel, L["Open the window"], 190, function()
         CloseGameOptions()
         if not (UI and UI:IsShown()) then
@@ -6249,12 +4970,17 @@ local function BuildOptionsPanel()
     feedbackNote:SetText(L["Links to copy, and a report already written with your versions and errors. Also the speech bubble at the top of the window."])
 
     -- Les réglages ont pu changer ailleurs (icône, commande) : on relit tout.
-    panel:SetScript("OnShow", function(self)
-        for _, box in ipairs(self.boxes) do
+    outer:SetScript("OnShow", function()
+        for _, box in ipairs(panel.boxes) do
             box:SetChecked(box.get() and true or false)
         end
+        panel.RefreshHours()
+        local top, bottom = panel:GetTop(), feedbackNote:GetBottom()
+        if top and bottom then
+            panel:SetHeight(math.max(1, top - bottom + 20))
+        end
     end)
-    return panel
+    return outer
 end
 
 -- À la connexion : la langue des textes (celle de GearQuest) est connue.
@@ -6338,18 +5064,6 @@ SlashCmdList.GEARAUTOPILOT = function(msg)
         ShowStatus()
     elseif msg == "feedback" or msg == "avis" or msg == "bug" then
         ns.OpenFeedback()
-    elseif msg == "mains" or msg == "hands" then
-        -- Diagnostic : le détail du calcul de la main gauche et des deux-mains.
-        ns.handTrace = nil
-        Refresh()
-        if not ns.handTrace then
-            Print("Pas de calcul (GearQuest pas prêt ?).")
-            return
-        end
-        Print("Calcul des mains :")
-        for _, line in ipairs(ns.handTrace) do
-            DEFAULT_CHAT_FRAME:AddMessage("  " .. line)
-        end
     else
         ShowHelp()
     end
@@ -6359,9 +5073,37 @@ end
 -- Événements
 ---------------------------------------------------------------------------
 
+-- Ce que les autres fichiers de l'add-on utilisent (Hours.lua, HoursUI.lua,
+-- Recommended.lua, chargés après celui-ci).
+ns.core = {
+    ADDON_NAME = ADDON_NAME, DB = DB, GQCall = GQCall, HasGQ = HasGQ, Safe = Safe, TL = TL, Print = Print,
+    FormatNumber = FormatNumber, Suffix = Suffix, TargetLink = TargetLink, IsCached = IsCached,
+    Score = Score, QuickScore = ns.QuickScore, ItemName = ItemName, SlotLabel = SlotLabel, SlotEntries = SlotEntries,
+    IsRemoved = IsRemoved, IsWorn = IsWorn, IsTwoHand = IsTwoHand, HandsFor = HandsFor, UsesDualWield = UsesDualWield,
+    Prof = Prof, ChainSteps = ChainSteps, ChainTooHigh = ChainTooHigh, IsQuestDone = IsQuestDone,
+    QuestLogIndex = QuestLogIndex, JournalDungeon = JournalDungeon, QuestObjective = ObjectiveInfo,
+    AtlasLootReady = ns.AtlasLootReady, DropRateOn = ns.DropRateOn, BestDropRate = ns.BestDropRate,
+    getItemInfoInstant = getItemInfoInstant, 
+    OpenInGearQuest = OpenInGearQuest,
+    Refresh = function()
+        Refresh()
+    end,
+    -- Un réglage qui change le classement : retour au meilleur objectif.
+    RefreshFromFirst = function()
+        state.toFirst = true
+        Refresh()
+    end,
+    Render = function()
+        Render()
+    end,
+    DarkPanel = ns.Theme.Dress,
+}
+
 local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+events:RegisterEvent("PLAYER_REGEN_ENABLED")
+events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("PLAYER_LEVEL_UP")
 events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 -- Changement de talents ou de spé : les poids de GearQuest changent.
@@ -6398,10 +5140,38 @@ end
 events:SetScript("OnEvent", function(_, event)
     if PATH_EVENTS[event] then
         SchedulePathRender()
-        -- Une quête rendue peut finir la partie hors donjon d'une suite :
-        -- l'objet n'a plus à attendre (ns.OutdoorChainQuest).
-        if event == "QUEST_TURNED_IN" and DB().hideHardQuests then
+        -- Un enchantement posé sur un objet porté : ses composants quittent les
+        -- sacs, l'équipement, lui, ne change pas.
+        if event == "BAG_UPDATE_DELAYED" and ns.Enchants and UI and UI:IsShown() then
+            local key = ns.Enchants.Key()
+            if state.enchants and state.enchants ~= key then
+                ScheduleRefresh(1)
+            end
+            state.enchants = key
+        end
+        -- Un objet utile vient d'arriver dans les sacs (achat, butin, quête).
+        if event == "BAG_UPDATE_DELAYED" and UI and UI:IsShown() and state.bags and state.bags ~= ns.Hours.BagKey() then
+            ScheduleRefresh(1)
+        end
+        if event == "UPDATE_FACTION" and ns.Hours.UntilLevel(60) == 0 then
+            state.moves = (state.moves or 0) + 1
+        end
+        -- Une quête rendue raccourcit sa suite, et peut finir sa partie hors
+        -- donjon : l'objet n'a plus à attendre (ns.OutdoorChainQuest).
+        if event == "QUEST_TURNED_IN" then
             ScheduleRefresh(2)
+        end
+        return
+    end
+    if event == "PLAYER_REGEN_ENABLED" or event == "PLAYER_ENTERING_WORLD" then
+        local inside = IsInInstance and IsInInstance() or false
+        if state.inside and not inside and ns.Hours.UntilLevel(60) == 0 then
+            state.moves = (state.moves or 0) + 1
+        end
+        state.inside = inside
+        -- Fin du combat, ou sortie de donjon : le calcul remis à plus tard.
+        if state.waiting then
+            ScheduleRefresh(3)
         end
         return
     end
@@ -6411,10 +5181,6 @@ events:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_LOGIN" then
         ns.SetupLauncher()
         ns.HookTooltips()
-        -- GearQuest finit de se préparer après la connexion.
-        C_Timer.After(5, function()
-            Refresh()
-        end)
         C_Timer.After(6, CheckCompatibility)
         C_Timer.After(30, function()
             warmedUp = true

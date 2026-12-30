@@ -1,14 +1,20 @@
 ## Interface: 16001
 ## Title: Gear Autopilot
-## Notes: Shows your best next gear upgrade among GearQuest Forever's top picks, ranked by real stat gain.
-## Notes-frFR: Parmi les premiers objets de GearQuest Forever, indique l'objet qui rapporte le plus de points.
+## Notes: Your fastest path to your best gear: purchases, enchants, dungeons, PvP and quests, ranked by points per hour.
+## Notes-frFR: Le chemin le plus rapide vers ton meilleur équipement : achats, enchantements, donjons, JcJ et quêtes, classés par points par heure.
 ## Author: AgouhaForever
-## Version: 0.8.0
+## Version: 1.0.0
 ## IconTexture: Interface\AddOns\GearAutopilot\Logo
 ## Dependencies: GearQuestForever
-## OptionalDeps: LibStub, LibDataBroker-1.1, LibDBIcon-1.0, QuestieDB, Questie, TomTom, ForeverDungeonJournal, AtlasLootClassic
+## OptionalDeps: LibStub, LibDataBroker-1.1, LibDBIcon-1.0, QuestieDB, Questie, TomTom, ForeverDungeonJournal, AtlasLootClassic, TradeSkillMaster
 ## SavedVariables: GearAutopilotDB
 ## X-Curse-Project-ID: 1868100
 
 Locales.lua
+Theme.lua
 GearAutopilot.lua
+Hours.lua
+Enchants.lua
+HoursUI.lua
+Window.lua
+Recommended.lua

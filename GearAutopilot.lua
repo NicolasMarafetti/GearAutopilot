@@ -556,7 +556,9 @@ local function SpecWeights()
         -- Un poids que le joueur a réglé lui-même dans GearQuest reste le sien.
         local own = type(custom) == "table" and type(custom.overrides) == "table" and custom.overrides.dpsWeight
         if not own and WEAPON_CAP[classFile] and WEAPON_CAP[classFile][result.base] then
-            result.dps = math.min(result.dps, 14 * (result.weights.ap or 0))
+            local cap = 14 * (result.weights.ap or 0)
+            result.capped = result.dps > cap
+            result.dps = math.min(result.dps, cap)
         end
     end
     weightsCache = result
@@ -849,6 +851,10 @@ local FOLD_INTO = {
 -- (CustomSpec.lua ProcPoints) est privé. On fait donc noter à GearQuest un objet
 -- fictif avec le passif, puis sans : la différence est le passif. 0 si l'objet
 -- n'en a pas, ou s'il ne rapporte rien à la spé.
+-- Depuis la 1.6.1, GearQuest a une liste de passifs déjà notés (GQ.EffectScores,
+-- [objet][classe][spé] = { niveaux 1-59, niveau 60 }), qui passe avant le texte :
+-- on la lit directement. L'objet fictif a donc un faux numéro, sinon GearQuest
+-- lui donnerait ces points avec et sans passif, et la différence serait 0.
 function ns.ProcPoints(itemId, slotName, dps)
     local fact = GQCall("Data", "GetItemFact", itemId)
     local text
@@ -858,29 +864,47 @@ function ns.ProcPoints(itemId, slotName, dps)
         text = ns.procText[itemId]
     end
     local spec = SpecWeights()
-    if type(text) ~= "string" or text == "" or not spec.classFile then
+    if not spec.classFile then
         return 0
     end
+    local level = GQCall(nil, "GetEffectiveLevel") or UnitLevel("player")
+    local effects = _G.GearQuest and _G.GearQuest.EffectScores
+    local listed = type(effects) == "table" and effects[itemId]
+    if type(listed) == "table" then
+        local pair = listed[spec.classFile] and listed[spec.classFile][spec.base]
+        listed = type(pair) == "table" and pair[level >= 60 and 2 or 1] or 0
+        -- Ces points suivent le poids d'arme de GearQuest : pour une spé où il
+        -- est trop haut (WEAPON_CAP), voir plus bas.
+        if listed <= 0 or not spec.capped then
+            return listed
+        end
+    else
+        listed = nil
+    end
+    if type(text) ~= "string" or text == "" then
+        return listed or 0
+    end
+    local FAKE_ID = -1
     local facts = Catalog.Row(itemId)
     local _, _, _, equipLoc = getItemInfoInstant(itemId)
-    local function score(proc)
+    local function score(proc, dpsWeight)
         local job = {
             classFile = spec.classFile,
             specId = "GearAutopilot",
             record = { base = spec.base },
             weightsAt = function()
-                return spec.weights, spec.dps, spec.dpsRanged, spec.speed
+                return spec.weights, dpsWeight or spec.dps, spec.dpsRanged, spec.speed
             end,
-            stats = { [itemId] = { dps = dps, spd = facts and facts.spd } },
+            stats = { [FAKE_ID] = { dps = dps, spd = facts and facts.spd } },
             bands = {},
         }
         GQCall("Custom", "Consume", job, {
             id = "GearAutopilot",
-            itemId = itemId,
+            itemId = FAKE_ID,
             slot = slotName,
             hand = equipLoc == "INVTYPE_2HWEAPON" and "two" or "one",
             classes = { [spec.classFile] = true },
-            minLevel = GQCall(nil, "GetEffectiveLevel") or UnitLevel("player"),
+            minLevel = level,
             proc = proc,
         })
         for _, band in pairs(job.bands) do
@@ -891,9 +915,19 @@ function ns.ProcPoints(itemId, slotName, dps)
     end
     local with, without = score(text), score(nil)
     if type(with) ~= "number" or type(without) ~= "number" then
-        return 0
+        return listed or 0
     end
-    return with - without
+    local points = with - without
+    if not listed then
+        return points
+    end
+    -- Un passif qui fait des dégâts ne dépasse pas son prix au poids corrigé.
+    -- Les autres (bonus de stat...) ne dépendent pas de ce poids.
+    local bare, bareWithout = score(text, 0), score(nil, 0)
+    if type(bare) == "number" and type(bareWithout) == "number" and points - (bare - bareWithout) > 0.05 then
+        return math.min(listed, points)
+    end
+    return listed
 end
 
 -- Les points de chaque stat de l'objet, avec les règles du catalogue

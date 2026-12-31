@@ -1,5 +1,9 @@
 # Gear Autopilot
 
+## 1.0.1
+
+- **Special effects count again with GearQuest 1.6.1.** GearQuest now has its own list of points for about 600 effects, and Gear Autopilot counted all of them as 0: Heart of Wyrmthalak ("chance to deal 112 to 168 Fire damage") was worth 0.3 pts, so weaker trinkets were suggested in its place. Gear Autopilot now reads this list. For an Enhancement shaman, damage effects keep the correction of 1.0.0 (7.7 points for 1 DPS): about 36 points for this one, instead of 70.
+
 ## 1.0.0
 
 **The biggest update so far.** Gear Autopilot no longer shows only your next upgrade: it gives you the whole path to your best gear, fastest steps first, in a brand new window. Purchases, enchantments, dungeons, raids, PvP, quests, reputations and crafting are all compared in points per hour.

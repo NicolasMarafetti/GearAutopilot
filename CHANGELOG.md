@@ -1,5 +1,9 @@
 # Gear Autopilot
 
+## 1.0.3
+
+- Bonus damage that only works in some areas ("In Snowy areas, also deals an additional 1 to 167 Fire damage") is no longer counted all the time. This only changes Yjn'raathma, Sword of the Still Wind: its effect was worth twice too much.
+
 ## 1.0.2
 
 - **Damage effects are no longer almost ignored before level 60.** GearQuest's list has two notes per effect, one for levels 1-59 and one for level 60, and the first one is far too low: Brain Hacker ("dealing 200 to 300 Physical damage") was worth 4 pts until level 59. Gear Autopilot now calculates damage effects itself, from their text: damage per second × what 1 DPS is worth to your spec. Brain Hacker is worth about 64 pts to an Enhancement shaman, at every level. This changes the points of many weapons, and of some trinkets, for every spec that fights with a weapon.

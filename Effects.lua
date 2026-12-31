@@ -146,6 +146,9 @@ function ns.EffectDps(text, dps, speed)
         return nil, false
     end
     local low = text:lower():gsub("%s+", " "):gsub("(%d),(%d)", "%1%2")
+    -- Un bonus réservé à certaines zones ("In Snowy areas, also deals...") ne
+    -- compte pas. Avant les moyennes, qui ajoutent des points dans le texte.
+    low = low:gsub("in %a+ areas, [^%.]*", "")
     -- "200 to 300" devient sa moyenne.
     low = low:gsub("(%d+) to (%d+)", function(a, b)
         return tostring((tonumber(a) + tonumber(b)) / 2)

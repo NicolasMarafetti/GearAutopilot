@@ -1,5 +1,16 @@
 # Gear Autopilot
 
+## 1.0.2
+
+- **Damage effects are no longer almost ignored before level 60.** GearQuest's list has two notes per effect, one for levels 1-59 and one for level 60, and the first one is far too low: Brain Hacker ("dealing 200 to 300 Physical damage") was worth 4 pts until level 59. Gear Autopilot now calculates damage effects itself, from their text: damage per second × what 1 DPS is worth to your spec. Brain Hacker is worth about 64 pts to an Enhancement shaman, at every level. This changes the points of many weapons, and of some trinkets, for every spec that fights with a weapon.
+- **Damage effects are read in full.**
+  - Direct damage and the damage over time that follows are added up (Fiery War Axe, Taran Icebreaker).
+  - Repeated damage counts every tick ("42 Nature damage every 3 sec for 12 sec" is 168).
+  - "Heals wielder of 78 damage" no longer counts as damage.
+  - Effects triggered by your spells no longer count as if your weapon hits triggered them.
+- Level 60 items have their effect counted before level 60 too, instead of 0.
+- When the text gives no rate, 2 triggers per minute are assumed, as in GearQuest: these points are still an estimate. An effect that hits several enemies counts for one.
+
 ## 1.0.1
 
 - **Special effects count again with GearQuest 1.6.1.** GearQuest now has its own list of points for about 600 effects, and Gear Autopilot counted all of them as 0: Heart of Wyrmthalak ("chance to deal 112 to 168 Fire damage") was worth 0.3 pts, so weaker trinkets were suggested in its place. Gear Autopilot now reads this list. For an Enhancement shaman, damage effects keep the correction of 1.0.0 (7.7 points for 1 DPS): about 36 points for this one, instead of 70.

@@ -443,7 +443,7 @@ for key, global in pairs({
 end
 
 -- Passifs lus dans l'info-bulle ("Chance on hit: ..."), par objet : en secours
--- pour un objet que GearQuest ne connaît pas (voir ns.ProcPoints).
+-- pour un objet dont GearQuest n'a pas le texte (voir ns.ProcPoints).
 ns.procText = {}
 
 local scanner
@@ -475,7 +475,8 @@ local function TooltipExtras(link)
                 plus[plusKey] = math.max(plus[plusKey] or 0, plusAmount)
             end
             if lower:find("^chance on hit") or lower:find("^use:") or (lower:find("^equip:")
-                and (lower:find("chance on ", 1, true) or lower:find("a chance to", 1, true) or lower:find("%% chance"))) then
+                and (lower:find("chance on ", 1, true) or lower:find("a chance to", 1, true) or lower:find("%% chance")
+                or lower:find("attacks with this weapon deal", 1, true))) then
                 procs[#procs + 1] = plain
             end
             -- Pas les auras de groupe, les effets "Utiliser :" ni les procs.
@@ -553,11 +554,12 @@ local function SpecWeights()
                 result.speed = row.speedWeight or 0
             end
         end
+        -- Le poids de GearQuest, avant correction (voir ns.ProcPoints).
+        result.rawDps = result.dps
         -- Un poids que le joueur a réglé lui-même dans GearQuest reste le sien.
         local own = type(custom) == "table" and type(custom.overrides) == "table" and custom.overrides.dpsWeight
         if not own and WEAPON_CAP[classFile] and WEAPON_CAP[classFile][result.base] then
             local cap = 14 * (result.weights.ap or 0)
-            result.capped = result.dps > cap
             result.dps = math.min(result.dps, cap)
         end
     end
@@ -845,22 +847,31 @@ local FOLD_INTO = {
     spellHaste = "haste", damageDone = "sp",
 }
 
--- Les points du passif d'un objet ("Chance on hit: Deal 294 damage"), avec les
--- règles de GearQuest : 2 déclenchements par minute si le texte ne dit rien,
--- les dégâts comptés comme des DPS, un étourdissement compté 0... Son calcul
--- (CustomSpec.lua ProcPoints) est privé. On fait donc noter à GearQuest un objet
--- fictif avec le passif, puis sans : la différence est le passif. 0 si l'objet
--- n'en a pas, ou s'il ne rapporte rien à la spé.
--- Depuis la 1.6.1, GearQuest a une liste de passifs déjà notés (GQ.EffectScores,
--- [objet][classe][spé] = { niveaux 1-59, niveau 60 }), qui passe avant le texte :
--- on la lit directement. L'objet fictif a donc un faux numéro, sinon GearQuest
--- lui donnerait ces points avec et sans passif, et la différence serait 0.
+-- La valeur d'1 DPS pour un effet de dégâts, selon l'objet qui le porte. nil
+-- pour une spé qui ne se bat pas à l'arme (moins d'1 point par DPS).
+local function EffectWeight(spec, slotName)
+    local weight = spec.dps or 0
+    if slotName == "Ranged" then
+        weight = spec.dpsRanged or weight
+    elseif spec.classFile == "HUNTER" and slotName ~= "MainHand" and slotName ~= "SecondaryHand" then
+        weight = math.max(weight, spec.dpsRanged or 0)
+    end
+    return weight >= 1 and weight or nil
+end
+
+-- Les points du passif d'un objet. 0 si l'objet n'en a pas, ou s'il ne rapporte
+-- rien à la spé.
+-- 1. Un effet qui fait des dégâts : son DPS (Effects.lua) x la valeur d'1 DPS,
+--    comme les dégâts de l'arme, donc pareil à tous les niveaux.
+-- 2. Les autres (bonus de stat, armure...) : la liste de GearQuest,
+--    GQ.EffectScores : [objet][classe][spé] = { niveaux 1-59, niveau 60 }.
+-- 3. Un effet absent de cette liste : les règles de GearQuest (CustomSpec.lua
+--    ProcPoints), qui sont privées. On lui fait noter un objet fictif avec le
+--    passif, puis sans : la différence est le passif.
 function ns.ProcPoints(itemId, slotName, dps)
     local fact = GQCall("Data", "GetItemFact", itemId)
-    local text
-    if type(fact) == "table" then
-        text = fact.proc
-    else
+    local text = type(fact) == "table" and fact.proc
+    if type(text) ~= "string" or text == "" then
         text = ns.procText[itemId]
     end
     local spec = SpecWeights()
@@ -868,32 +879,50 @@ function ns.ProcPoints(itemId, slotName, dps)
         return 0
     end
     local level = GQCall(nil, "GetEffectiveLevel") or UnitLevel("player")
+    local facts = Catalog.Row(itemId)
     local effects = _G.GearQuest and _G.GearQuest.EffectScores
     local listed = type(effects) == "table" and effects[itemId]
+    local pair
     if type(listed) == "table" then
-        local pair = listed[spec.classFile] and listed[spec.classFile][spec.base]
-        listed = type(pair) == "table" and pair[level >= 60 and 2 or 1] or 0
-        -- Ces points suivent le poids d'arme de GearQuest : pour une spé où il
-        -- est trop haut (WEAPON_CAP), voir plus bas.
-        if listed <= 0 or not spec.capped then
-            return listed
+        pair = listed[spec.classFile] and listed[spec.classFile][spec.base]
+        if type(pair) ~= "table" then
+            -- GearQuest a écarté cet effet pour cette spé.
+            return 0
         end
-    else
-        listed = nil
     end
-    if type(text) ~= "string" or text == "" then
-        return listed or 0
+    local weight = EffectWeight(spec, slotName)
+    local notHits
+    if weight then
+        local effectDps
+        effectDps, notHits = ns.EffectDps(text, dps, facts and facts.spd)
+        if effectDps then
+            return effectDps * weight
+        end
+    end
+    if pair then
+        local before, after = pair[1] or 0, pair[2] or 0
+        if notHits then
+            -- Sorts ou soins, que GearQuest note au niveau 60 comme des coups de
+            -- l'arme : sa note d'avant, sinon celle du niveau 60 sans ce poids.
+            return before > 0 and before or after / math.max(spec.rawDps or 1, 1)
+        elseif before == 0 then
+            -- Objet de niveau 60 : GearQuest ne le note pas avant.
+            return after
+        end
+        return level >= 60 and after or before
+    end
+    if type(text) ~= "string" or text == "" or notHits then
+        return 0
     end
     local FAKE_ID = -1
-    local facts = Catalog.Row(itemId)
     local _, _, _, equipLoc = getItemInfoInstant(itemId)
-    local function score(proc, dpsWeight)
+    local function score(proc)
         local job = {
             classFile = spec.classFile,
             specId = "GearAutopilot",
             record = { base = spec.base },
             weightsAt = function()
-                return spec.weights, dpsWeight or spec.dps, spec.dpsRanged, spec.speed
+                return spec.weights, spec.dps, spec.dpsRanged, spec.speed
             end,
             stats = { [FAKE_ID] = { dps = dps, spd = facts and facts.spd } },
             bands = {},
@@ -915,19 +944,9 @@ function ns.ProcPoints(itemId, slotName, dps)
     end
     local with, without = score(text), score(nil)
     if type(with) ~= "number" or type(without) ~= "number" then
-        return listed or 0
+        return 0
     end
-    local points = with - without
-    if not listed then
-        return points
-    end
-    -- Un passif qui fait des dégâts ne dépasse pas son prix au poids corrigé.
-    -- Les autres (bonus de stat...) ne dépendent pas de ce poids.
-    local bare, bareWithout = score(text, 0), score(nil, 0)
-    if type(bare) == "number" and type(bareWithout) == "number" and points - (bare - bareWithout) > 0.05 then
-        return math.min(listed, points)
-    end
-    return listed
+    return with - without
 end
 
 -- Les points de chaque stat de l'objet, avec les règles du catalogue

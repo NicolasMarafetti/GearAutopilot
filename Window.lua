@@ -468,7 +468,7 @@ local function AddDetails(blocks, activity, path, journal)
     end
     if type(entry.proc) == "string" and entry.proc ~= "" then
         local points = view.ProcPart(activity)
-        notes[#notes + 1] = (points and L["Special effect, estimated at %s pts with GearQuest's rules:"]:format(core.FormatNumber(points))
+        notes[#notes + 1] = (points and L["Special effect, estimated at %s pts:"]:format(core.FormatNumber(points))
             or L["Special effect not counted in the points:"]) .. "\n" .. core.TL(entry.proc)
     end
     if blocks.unknown then

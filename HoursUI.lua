@@ -107,6 +107,10 @@ local function StepText(step)
         return step.runs == 1 and L["Gather %d × %s: one run of %s"]:format(step.count, step.name, where)
             or L["Gather %d × %s: about %d runs of %s"]:format(step.count, step.name, step.runs, where),
             step.chance and L["Drop chance: about %s"]:format(Percent(step.chance)) or nil
+    elseif step.kind == "runs" then
+        local where = Hours.InstanceName(step.instance)
+        return step.count == 1 and L["Run %s once, for its quest"]:format(where)
+            or L["Run %s %d times, for its quests"]:format(where, step.count)
     elseif step.kind == "materials" then
         return (step.kit and L["Buy it at the auction house for %s"] or L["Buy the materials at the auction house for %s"]):format(UI.Gold(step.copper)),
             not step.onSale and L["Not everything is for sale right now: average market prices."] or nil

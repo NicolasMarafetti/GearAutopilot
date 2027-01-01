@@ -1,5 +1,12 @@
 # Gear Autopilot
 
+## 1.0.6
+
+- **The Tier 0.5 armor now has a time estimate**, for every class: The Five Thunders, Feralheart, Heroism, Darkmantle... and Falrin's rewards (Beads of Ogre Might). These items were listed as "without a time estimate". The time counts what is left of the quest chain: the Tier 0 pieces you don't have, the materials, the gold to pay, the dungeons and the other quests.
+  - The Hallowed Brazier's price is unknown, so only its reputation (Honored with the Argent Dawn) is counted.
+- **Alliance shamans see their own Tier 0.5 quests.** GearQuest only has the Horde ones for shamans, so Gear Autopilot sent them to Mokvar, in Orgrimmar.
+- **Darkmoon Faire prizes paid in tickets have a time too** (Amulet and Orb of the Darkmoon): the cheapest turn-in at the auction house, minus the tickets you already have. The wait for the next Faire is not counted.
+
 ## 1.0.5
 
 - **The rewards of the Head of Onyxia are no longer counted as rare drops.** The head drops every time, but Dragonslayer's Signet and Onyxia Tooth Pendant were given a 10% drop chance, so they looked 10 times too long to get. Only your share of the loot (10% at Onyxia) counts now, and only one of these rewards, since the quest makes you choose.

@@ -1526,7 +1526,7 @@ end
 local function BaseSteps(entry)
     local steps = GQCall("Data", "QuestChainSteps", entry, 1)
     if type(steps) == "table" and #steps > 0 then
-        return steps
+        return ns.QuestRules.Steps(steps)
     end
     if not entry.itemId or QuestDB() == nil then
         return nil
@@ -1534,7 +1534,7 @@ local function BaseSteps(entry)
     local cached = rewardStepsCache[entry.itemId]
     if cached == nil then
         local questId, name = RewardQuest(entry)
-        cached = questId and { { questId, name } } or false
+        cached = questId and ns.QuestRules.Steps({ { questId, name } }) or false
         rewardStepsCache[entry.itemId] = cached
     end
     return cached or nil

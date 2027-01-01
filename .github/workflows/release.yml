@@ -20,5 +20,5 @@ jobs:
       # Bloque la publication si un fichier dépasse 200 locales actives :
       # le jeu refuserait de le charger (arrivé en 0.5.0 et 0.5.7).
       - name: Limite de 200 variables locales
-        run: node tools/count-locals.js GearAutopilot.lua Locales.lua
+        run: node tools/count-locals.js GearAutopilot.lua Locales.lua Theme.lua Effects.lua Hours.lua QuestRules.lua Enchants.lua HoursUI.lua Window.lua Recommended.lua
       - uses: BigWigsMods/packager@v2

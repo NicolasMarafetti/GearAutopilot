@@ -661,6 +661,11 @@ local function TSMValue(source, itemId)
     return ok and type(value) == "number" and value > 0 and value or nil
 end
 
+-- Le prix moyen de la région, quand le royaume n'en a pas.
+function Hours.RegionPrice(itemId)
+    return Hours.HasTSM() and TSMValue("DBRegionMarketAvg", itemId) or nil
+end
+
 -- Prix d'un objet en cuivre, et s'il est en vente en ce moment.
 local function MarketPrice(itemId)
     if not Hours.HasTSM() then
@@ -1161,7 +1166,7 @@ end
 
 -- Échanges répétables : des dizaines d'objets à ramasser, pas une quête.
 -- Leur durée est inconnue.
-local EXCHANGES = { "^%d+ Tickets", "Armaments of Battle", "^Argent Dawn Gloves$" }
+local EXCHANGES = { "Armaments of Battle", "^Argent Dawn Gloves$" }
 
 -- Les objets dont la source a été cherchée à la main, avec la marche à suivre :
 -- par nom de quête ou par numéro d'objet.
@@ -1863,6 +1868,14 @@ local function WaysFor(entry)
     if isForged then
         add(forged)
         return ways
+    end
+    -- Les suites et les échanges qui ont leur propre règle (QuestRules.lua).
+    for _, rule in ipairs(source == "quest_reward" and { ns.QuestRules.Tier05Way, ns.QuestRules.TicketWay } or {}) do
+        local mine, way = rule(entry)
+        if mine then
+            add(way)
+            return ways
+        end
     end
 
     if source == "quest_reward" then
@@ -3208,8 +3221,9 @@ function Hours.BehindLockedDoor(entry)
     return false
 end
 
--- Pour Enchants.lua.
-for key, value in pairs({ MarketPrice = MarketPrice, OwnedCount = OwnedCount, GoldPerHour = GoldPerHour, Pause = Pause,
+-- Pour Enchants.lua et QuestRules.lua.
+for key, value in pairs({ RegionPrice = Hours.RegionPrice, ReputationNeeds = ReputationNeeds, CurrencyCount = CurrencyCount,
+    MarketPrice = MarketPrice, OwnedCount = OwnedCount, GoldPerHour = GoldPerHour, Pause = Pause,
     MIN_HOURS = MIN_HOURS, FIGHT_SHARE = FIGHT_SHARE }) do
     Hours.shared[key] = value
 end

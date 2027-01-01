@@ -1,5 +1,10 @@
 # Gear Autopilot
 
+## 1.0.5
+
+- **The rewards of the Head of Onyxia are no longer counted as rare drops.** The head drops every time, but Dragonslayer's Signet and Onyxia Tooth Pendant were given a 10% drop chance, so they looked 10 times too long to get. Only your share of the loot (10% at Onyxia) counts now, and only one of these rewards, since the quest makes you choose.
+- A quest reward you are not sure to get now shows its chance, instead of "quest".
+
 ## 1.0.4
 
 - **Items sold for Tarnished Undermine Reals no longer show a made-up gold price.** Howler's Furs costs 75 Reals at Pix Xizzix, but Gear Autopilot showed 15 gold and 22 minutes: it mistook the currency for an item with the same number, sold at the auction house. This changes about 35 belts, cloaks, rings, trinkets and relics. The window now shows the price in Reals, how many you are missing, the best dungeons to collect them, and a realistic time: each boss gives Reals once a day, so it counts your own run durations and the hours you play per week.

@@ -540,11 +540,21 @@ local RAID_BEST_CHANCE = 0.03 -- objets de raid de niveau 75
 local TRASH_CHANCE = 0.01     -- monstres ordinaires, par run
 local RARE_CHANCE = { [2] = 0.5, [3] = 0.3 } -- monstre rare en extérieur, par qualité
 
+-- La récompense d'une quête que commence la tête d'un boss. La tête tombe à
+-- chaque fois : seule compte la part du butin.
+local function FromHead(entry)
+    return entry.questName and type(entry.instructions) == "string"
+        and entry.instructions:find("drops the Head of .- and it starts the quest") ~= nil
+end
+
 -- La chance que l'objet tombe pendant un run de ce donjon (0 à 1), et si elle
 -- vient d'un relevé. nil : on ne sait pas.
 local function RunChance(entry, fact, key, bosses)
     local itemId = entry.itemId
     local source = entry.sourceType
+    if FromHead(entry) then
+        return 1, true
+    end
     -- 1) Un relevé : AtlasLoot (boss par boss), sinon GearQuest.
     local miss, known = 1, false
     local seen = {}
@@ -1968,7 +1978,9 @@ local function WaysFor(entry)
         for key, bosses in pairs(instances) do
             local chance, known = RunChance(entry, fact, key, bosses)
             if chance then
-                add({ kind = "run", key = key, chance = chance * ns.RareBossOdds(entry), share = Hours.Share(key), known = known, before = 0 })
+                add({ kind = "run", key = key, chance = chance * ns.RareBossOdds(entry), share = Hours.Share(key), known = known, before = 0,
+                    -- Une seule récompense au choix par tête.
+                    quest = FromHead(entry) and entry.questName or nil })
             end
         end
         local sold, absent = AuctionWay(entry)

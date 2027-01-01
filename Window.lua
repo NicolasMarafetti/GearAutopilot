@@ -170,13 +170,19 @@ local function MissingGold(activity)
     return copper, copper - math.max(0, (activity.purse or 0) + moved)
 end
 
+-- Une récompense de quête que le joueur est sûr d'avoir. Celle de la tête d'un
+-- boss se partage avec le raid : elle garde sa chance.
+local function IsSure(item)
+    return item.way.quest and (item.chance or 1) >= 1
+end
+
 -- La quatrième case : l'information qui compte pour ce type d'étape.
 local function KeyFact(activity)
     if activity.kind == "run" then
         -- Une récompense de quête est sûre : elle ne compte pas dans la chance.
         local none, sure = 1, 0
         for _, item in ipairs(activity.items) do
-            if item.way.quest then
+            if IsSure(item) then
                 sure = sure + 1
             else
                 none = none * (1 - math.min(1, item.chance or 0))
@@ -380,7 +386,7 @@ local function AddItems(blocks, activity)
             blocks[#blocks + 1] = ItemBlock(item.cand, {
                 sub = core.SlotLabel(item.cand.slotName),
                 right = Plus(item.cand.gain) .. " pts", rightColor = Color.good,
-                rightSub = item.way.quest and L["quest"] or L["%s chance"]:format(Text.Percent(item.chance)),
+                rightSub = IsSure(item) and L["quest"] or L["%s chance"]:format(Text.Percent(item.chance)),
                 selected = #activity.items > 1 and i == activity.selected,
                 click = #activity.items > 1 and function()
                     Hours.Select(activity, i)

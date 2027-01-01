@@ -1,5 +1,14 @@
 # Gear Autopilot
 
+## 1.0.9
+
+- **Tier 1 pieces now have a realistic time**, for every class. They come from a token ("Corrupted Pauldrons of the Harbinger"...) that Loren Ravenlock trades for the piece, but Gear Autopilot counted them as ordinary raid drops.
+  - The token's own drop chance is used: about 60% for the helm, 55% for the shoulders, 53% for the boots, one in three for the gloves and leggings, instead of 10% for all. With your share of the loot, the shoulders take about 10 weeks instead of 50. The chest has no recorded rate yet: it uses that of the other Hyjal Summit tokens.
+  - Loren's quest is counted and explained: where to take it, and the dungeons to run for it (both sides of Stratholme for the shoulders).
+  - **Once the token is in your bags, you are sent to the dungeons of its quest**, no longer to the raid. Quest items you already have are taken into account.
+  - The gloves and leggings now warn you that their boss is behind the locked door of Barrow Deeps.
+  - Set bonuses are still not counted.
+
 ## 1.0.8
 
 - **Raids are no longer suggested before your gear is ready**: a GearScore of 700 for Onyxia, 750 for Barrow Deeps and Hyjal Summit. Until then, your path and your final gear are made of items you can get elsewhere. As soon as you reach the score, the raid's items come back by themselves.

@@ -74,7 +74,7 @@ function Window.Kind(activity)
         return KIND.hunt
     elseif StepOf(activity, "guide") then
         return type(activity.items[1].cand.entry.questName) == "string" and KIND.quest or KIND.hunt
-    elseif StepOf(activity, "quests", "forge") then
+    elseif StepOf(activity, "quests", "forge", "token") then
         return KIND.quest
     elseif StepOf(activity, "craft") then
         return KIND.craft
@@ -270,6 +270,11 @@ local function AddSteps(blocks, activity, path)
             activity.measured > 0 and (activity.measured == 1 and L["Duration measured on 1 of your runs."]
                 or L["Duration measured on %d of your runs."]:format(activity.measured)) or L["Default duration: it will adjust to your own runs."],
             activity.hours)
+        -- Un jeton du palier 1 : sa quête vient après le raid.
+        for _, step in ipairs(way.after or {}) do
+            local text, tip = Text.StepText(step)
+            Step(text, tip, step.hours)
+        end
     else
         for _, step in ipairs(way.steps or {}) do
             -- La suite de quêtes détaillée remplace « 5 quêtes hors donjon ».
@@ -1282,7 +1287,9 @@ local function RenderStep(activity)
 
     -- Un objet déjà obtenu : plus besoin de sa suite de quêtes ni de son donjon.
     local owned = StepOf(activity, "equip") ~= nil
-    local path = not enchant and not owned and view.BuildPath(activity.entry, activity.targetLink) or nil
+    -- Sans le jeton du palier 1, sa quête n'est pas encore à faire.
+    local noToken = activity.items[activity.selected or 1].way.noToken
+    local path = not enchant and not owned and not noToken and view.BuildPath(activity.entry, activity.targetLink) or nil
     local journal = not enchant and not owned and ns.Journal.ForEntry(activity.entry, run and { name = Text.JournalKey(activity) } or path and path.dungeon) or nil
     local blocks = {}
     local actions = FillActions(activity, path, journal)

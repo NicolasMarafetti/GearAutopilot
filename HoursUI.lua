@@ -99,6 +99,13 @@ local function StepText(step)
         return text, step.typed and L["Price you entered, kept 7 days."] or nil
     elseif step.kind == "guide" then
         return L[step.text], step.tip and L[step.tip] or nil
+    elseif step.kind == "token" then
+        local where = L["He stands by the mailbox of the tower, in Mount Hyjal (68.6, 47.6)."]
+        if step.quest then
+            return L["Take the quest “%s” from Loren Ravenlock"]:format(core.TL(step.quest)),
+                where .. " " .. L["Its items only drop if you have the quest."]
+        end
+        return L["Bring everything back to Loren Ravenlock and choose your piece"], where
     elseif step.kind == "collect" then
         if not step.instance then
             return L["Gather %d × %s"]:format(step.count, step.name), L[step.tip or "On the ground in the Plaguelands. Rough estimate."]

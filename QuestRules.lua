@@ -3,7 +3,8 @@
 --      composants et or.
 --   2) Les prix de la foire de Sombrelune : des tickets contre des objets qui
 --      s'achètent.
---   3) Ce qui n'est pas encore dans le jeu.
+--   3) Les jetons du palier 1 : un raid, puis la quête de Loren Ravenlock.
+--   4) Ce qui n'est pas encore dans le jeu.
 -- Chargé après Hours.lua, qui l'appelle (WaysFor) ; GearAutopilot.lua s'en sert
 -- pour les étapes de la suite (BaseSteps).
 
@@ -355,7 +356,114 @@ function Rules.TicketWay(entry)
 end
 
 ---------------------------------------------------------------------------
--- 3) Ce qui n'est pas encore dans le jeu
+-- 3) Les jetons du palier 1
+---------------------------------------------------------------------------
+
+-- Un boss de raid laisse un jeton (« Corrupted ... »), que Loren Ravenlock
+-- échange contre la pièce, avec un ou deux objets de donjon. Ces objets ne
+-- tombent que pour ceux qui ont la quête : un run chacun.
+--   ids : le premier des trois numéros du jeton (Warden, Sentinel, Harbinger).
+--   chance : celle du jeton de la classe, relevée sur Wowhead fin décembre 2026
+--   (moyenne des trois). Mains et jambes : un jeton sur les trois à chaque fois.
+--   Torse : pas encore de relevé (known = false), on reprend le taux des deux
+--   autres jetons de Hyjal Summit.
+--   door : le boss est derrière la porte verrouillée de Barrow Deeps.
+local TOKENS = {
+    { ids = 279024, raid = "Hyjal Summit", chance = 0.55, known = false, quest = "Heart of Flesh, Heart of Stone",
+        runs = { { "Shaper's Terrace", 285951, 285952 } } },
+    { ids = 279028, raid = "Hyjal Summit", chance = 0.55, known = true, quest = "The Weight of the World",
+        runs = { { "Stratholme: Living", 285872 }, { "Stratholme: Undead", 285873 } } },
+    { ids = 279031, raid = "Onyxia's Lair", chance = 0.60, known = true, quest = "The Eyes of the Spire",
+        runs = { { "Upper Blackrock Spire", 285808, 285868 } } },
+    { ids = 279034, raid = "Barrow Deeps", chance = 1 / 3, known = true, door = true, quest = "Blood Pact",
+        runs = { { "Dire Maul: West", 285949 } } },
+    { ids = 279037, raid = "Barrow Deeps", chance = 1 / 3, known = true, door = true, quest = "A Kingly Tribute",
+        runs = { { "Dire Maul: North", 285953 } } },
+    { ids = 279040, raid = "Hyjal Summit", chance = 0.53, known = true, quest = "The Path of Frost",
+        runs = { { "Scholomance", 285960, 285962 } } },
+}
+local TOKEN_ROW = {}
+for _, row in ipairs(TOKENS) do
+    for i = 0, 2 do
+        TOKEN_ROW[row.ids + i] = row
+    end
+end
+
+-- Le jeton d'une pièce, lu dans la suite de quêtes de GearQuest : sa règle, son
+-- numéro, et la quête si GearQuest la connaît. nil pour tout autre objet.
+local function TokenOf(entry)
+    local steps = core.GQCall("Data", "QuestChainSteps", entry, 1)
+    local first = type(steps) == "table" and steps[1]
+    local tokenId = type(first) == "table" and tonumber(first.item)
+    local row = tokenId and TOKEN_ROW[tokenId]
+    if not row then
+        return nil
+    end
+    return row, tokenId, type(steps[2]) == "table" and tonumber(steps[2][1]) or nil
+end
+
+-- Le jeton est encore à gagner derrière la porte verrouillée de Barrow Deeps.
+function Rules.TokenBehindDoor(entry)
+    local row, tokenId = TokenOf(entry)
+    return row ~= nil and row.door == true and shared.OwnedCount(tokenId) == 0
+end
+
+-- Pareil que Tier05Way. Sans le jeton : le raid, et la quête ensuite (after).
+-- Avec : les donjons de la quête.
+function Rules.TokenWay(entry)
+    local row, tokenId, questId = TokenOf(entry)
+    if not row then
+        return false
+    end
+    -- L'arrivée du jeton ou d'un objet de quête relance le calcul.
+    Hours.Watch(tokenId)
+    local left, hours = {}, 0
+    for _, run in ipairs(row.runs) do
+        local missing = false
+        for i = 2, #run do
+            Hours.Watch(run[i])
+            missing = missing or shared.OwnedCount(run[i]) == 0
+        end
+        if missing then
+            left[#left + 1] = run[1]
+            hours = hours + Hours.RunHours(run[1])
+        end
+    end
+    local take = { kind = "token", quest = row.quest }
+    local hand = { kind = "token" }
+    local function RunStep(key)
+        return { kind = "runs", instance = key, count = 1, hours = Hours.RunHours(key) }
+    end
+    if shared.OwnedCount(tokenId) == 0 then
+        local after = { take }
+        for _, key in ipairs(left) do
+            after[#after + 1] = RunStep(key)
+        end
+        after[#after + 1] = hand
+        -- Un jeton, une seule pièce au choix : « quest » les relie. noToken : la
+        -- suite de quêtes ne peut pas encore commencer.
+        return true, { noToken = true,  kind = "run", key = row.raid, quest = "token:" .. tokenId, chance = row.chance, share = Hours.Share(row.raid),
+            known = row.known, before = hours, after = after }
+    end
+    local steps = {}
+    if not (questId and core.QuestLogIndex(questId)) and #left > 0 then
+        steps[1] = take
+    end
+    if #left == 0 then
+        steps[1] = hand
+        return true, { kind = "single", quest = "token:" .. tokenId, hours = shared.MIN_HOURS, reliability = "good", steps = steps }
+    end
+    -- Le dernier donjon porte la récompense, comme pour une quête de donjon.
+    local last = table.remove(left)
+    for _, key in ipairs(left) do
+        steps[#steps + 1] = RunStep(key)
+    end
+    return true, { kind = "run", key = last, quest = "token:" .. tokenId, chance = 1, share = 1, known = true,
+        before = hours - Hours.RunHours(last), steps = steps, after = { hand } }
+end
+
+---------------------------------------------------------------------------
+-- 4) Ce qui n'est pas encore dans le jeu
 ---------------------------------------------------------------------------
 
 -- Les quêtes d'une phase à venir de Forever (Questie les cache aussi : voir

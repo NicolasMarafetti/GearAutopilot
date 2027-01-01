@@ -38,6 +38,7 @@ GearQuest Forever tells you the best items for each slot. Gear Autopilot goes on
 |---|---|
 | Dungeon, raid | the median of your finished runs in Forever Dungeon Journal + 10 min, otherwise 60 min (20 for a Scarlet Monastery wing, 3 h for Blackrock Depths, Barrow Deeps and Hyjal Summit). Your share of the loot is 50 % in dungeons, 33 % in Barrow Deeps, 20 % in Hyjal Summit and 10 % at Onyxia. A finished raid is hidden until the reset. With GearScore Forever, a raid is only suggested from a GearScore of 700 (Onyxia) or 750 (Barrow Deeps, Hyjal Summit) |
 | Item in your bags or your bank | 1 min: you only have to equip it |
+| Tier 1 piece | the raid until you win its token (55 % chance for the shoulders, one in three for the gloves...), then the dungeons of Loren Ravenlock's quest. With the token in your bags: those dungeons only. Set bonuses are not counted |
 | Auction house | the lowest price in TradeSkillMaster ÷ the gold you earn per hour |
 | Craft that binds when picked up, or that nobody sells | with the profession: the reputation asked by the pattern + (the price of the pattern + the materials) ÷ your gold per hour. Without it: the average sale price in your region (TradeSkillMaster) ÷ your gold per hour |
 | Enchantment, armor kit, arcanum | the price of the materials you don't have ÷ your gold per hour, plus the time to gather what can't be bought and the quest of an arcanum. The enchanter's tip counts for 20 % of the price of the materials |

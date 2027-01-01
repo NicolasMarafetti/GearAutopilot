@@ -1932,6 +1932,11 @@ local function Owned(entry)
     end
 end
 
+-- Un autre objet dont l'arrivée change le calcul (jetons du palier 1).
+function Hours.Watch(itemId)
+    useful[itemId] = true
+end
+
 function Hours.OwnedWay(entry)
     useful[entry.itemId] = true
     local place = Owned(entry)
@@ -1984,6 +1989,11 @@ local function WaysFor(entry)
     local guide = GuideFor(entry)
     if guide then
         add(guide)
+        return ways
+    end
+    local isToken, token = ns.QuestRules.TokenWay(entry)
+    if isToken then
+        add(token)
         return ways
     end
     local isForged, forged = ForgedWay(entry)
@@ -2524,8 +2534,9 @@ local function RunItems(run, worn, quests)
         local quest = item.way.quest
         if gain > MIN_GAIN and not (quest and quests[quest]) then
             local chance = item.way.chance * item.way.share
-            -- Des quêtes à faire avant : la récompense compte sur tout ce temps.
-            local part = chance * run.hours / (run.hours + item.way.before)
+            -- Des quêtes à faire une seule fois, avant ou après : la récompense
+            -- compte sur tout ce temps (les runs, plus ces quêtes).
+            local part = chance * run.hours / (run.hours + chance * item.way.before)
             local row = { item = item, chance = chance, points = gain * part, redo = RedoHours(item.cand) * part }
             if quest and best[quest] then
                 if gain > best[quest].gain then
@@ -2838,7 +2849,7 @@ end
 local function WaitFor(option, hours)
     local weeks = option.way.weeks
     if option.activity.kind == "run" and Hours.IsRaid(option.activity.instance) then
-        weeks = option.hours / option.activity.hours
+        weeks = (option.hours - option.way.before) / option.activity.hours
     end
     return weeks and math.max(hours, (weeks - 1) * settings.week) or hours
 end
@@ -3365,6 +3376,10 @@ end
 
 -- La porte verrouillée de Barrow Deeps concerne-t-elle cet objet ?
 function Hours.BehindLockedDoor(entry)
+    -- GearQuest ne nomme pas les boss des jetons de mains et de jambes.
+    if ns.QuestRules.TokenBehindDoor(entry) then
+        return true
+    end
     if entry.zone ~= "Barrow Deeps" or type(entry.npc) ~= "string" then
         return false
     end

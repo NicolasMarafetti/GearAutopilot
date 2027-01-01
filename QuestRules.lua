@@ -3,6 +3,7 @@
 --      composants et or.
 --   2) Les prix de la foire de Sombrelune : des tickets contre des objets qui
 --      s'achètent.
+--   3) Ce qui n'est pas encore dans le jeu.
 -- Chargé après Hours.lua, qui l'appelle (WaysFor) ; GearAutopilot.lua s'en sert
 -- pour les étapes de la suite (BaseSteps).
 
@@ -351,4 +352,38 @@ function Rules.TicketWay(entry)
     steps[#steps + 1] = { kind = "guide", text = "Trade them for tickets at the Darkmoon Faire, then see Gelvas Grimegate",
         tip = "The Faire is open about one week a month, in Elwynn Forest or Mulgore. The wait is not counted." }
     return true, { kind = "single", hours = math.max(hours, shared.MIN_HOURS), reliability = "low", steps = steps, quest = entry.questName }
+end
+
+---------------------------------------------------------------------------
+-- 3) Ce qui n'est pas encore dans le jeu
+---------------------------------------------------------------------------
+
+-- Les quêtes d'une phase à venir de Forever (Questie les cache aussi : voir
+-- ContentPhases/Forever.lua) : la suite du sceptre d'Ahn'Qiraj et celle des
+-- Hydraxiens, dans le Cœur du Magma. À retirer quand leur phase ouvre.
+local CLOSED_QUESTS = {
+    ["The Nightmare Manifests"] = 8736, ["The Wrath of Neptulon"] = 8729, ["A Hero's Reward"] = 7486,
+}
+-- Les autres objets, avec la source que GearQuest leur donne aujourd'hui : quand
+-- elle change, c'est qu'ils ont été trouvés, et ils reviennent.
+local CLOSED_ITEMS = {
+    [284716] = "unsourced", -- Band of the Better Half, attendu dans le raid des pirates
+    [20695] = "container",  -- Abyssal War Beads : seigneurs abyssaux de Silithus
+}
+-- Les objets de test laissés dans les données du jeu.
+local TEST_NAMES = { "^%[TMP%]", "^Template Item$" }
+
+-- L'objet ne peut pas encore s'obtenir : ni conseillé, ni « à compléter ». Un
+-- objet qui existe mais dont le temps est inconnu, lui, reste affiché.
+function Rules.NotYet(entry, source)
+    if source == "quest_reward" then
+        local quest = CLOSED_QUESTS[entry.questName or ""]
+        return quest ~= nil and not core.QuestLogIndex(quest)
+    end
+    for _, pattern in ipairs(source == "unsourced" and TEST_NAMES or {}) do
+        if type(entry.name) == "string" and entry.name:find(pattern) then
+            return true
+        end
+    end
+    return CLOSED_ITEMS[entry.itemId] == source
 end

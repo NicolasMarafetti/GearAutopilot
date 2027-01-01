@@ -337,6 +337,32 @@ local function AddWarnings(blocks, activity)
     local function Warn(icon, color, text)
         blocks[#blocks + 1] = { type = "notice", icon = icon, color = color, text = text }
     end
+    -- L'enchantement conseillé ensuite : son prix s'ajoute à celui de l'objet.
+    local follow = activity.follow and activity.follow[activity.entry.itemId]
+    if follow and follow.copper > 0 then
+        local names = table.concat(follow.names, " + ")
+        if way.copper and way.copper > 0 then
+            Warn("enchant", Color.warn, L["Next, the enchantment for this item: %s, about %s. Total with the item: %s."]:format(names,
+                Text.Gold(follow.copper), Text.Gold(way.copper + follow.copper)))
+        else
+            Warn("enchant", Color.warn, L["Next, the enchantment for this item: %s, about %s."]:format(names, Text.Gold(follow.copper)))
+        end
+    end
+    -- Et celui de l'objet remplacé, perdu.
+    local cand, enchanted = activity.items[activity.selected or 1].cand, false
+    for i = 1, 2 do
+        local id = activity.baseLinks[i] and tonumber(activity.baseLinks[i]:match("item:%d+:(%d+)"))
+        enchanted = enchanted or id ~= nil and id > 0
+    end
+    if not activity.enchant and enchanted then
+        if cand.redo then
+            Warn("enchant", Color.warn, L["You will lose the enchantment of your current item. The time to pay for a similar one (%s) is counted in the priority."]
+                :format(cand.redo.copper > 0 and Text.Gold(cand.redo.copper) or Text.Duration(cand.redo.hours)))
+        end
+        if cand.lost then
+            Warn("enchant", Color.warn, L["You will lose the enchantment of your current item: %s pts already taken off the gain."]:format(core.FormatNumber(cand.lost)))
+        end
+    end
     if activity.level then
         Warn("lock", Color.warn, L["From level %d, in about %s of play."]:format(activity.level, Text.Duration(activity.unlock)))
     end

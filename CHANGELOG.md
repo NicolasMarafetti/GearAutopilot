@@ -1,5 +1,16 @@
 # Gear Autopilot
 
+## 1.0.7
+
+- **The cost of the enchantment is now announced with the item.** A cheap necklace could be suggested for 7 gold, followed by a 22 gold enchantment you only discovered afterwards. The item's page now says which enchantment comes next, its price, and the total.
+- **Replacing an enchanted item is no longer seen as free.** Its enchantment is lost, so Gear Autopilot now counts the cost of a similar one on the new item, or the points you lose if it is not worth paying again. Small upgrades over an enchanted item drop in the ranking, or are no longer suggested as a temporary step.
+- **Items that are not in the game yet are no longer suggested, nor listed in "Items to fill in".** They will come back in an update, once they can be obtained.
+  - Rewards of quests whose phase is not open: Drudge Boots and Drake Tooth Necklace (The Nightmare Manifests), Band of Icy Depths and Darkwater Robes (The Wrath of Neptulon), Ocean's Breeze (A Hero's Reward). Band of Icy Depths and Darkwater Robes even had a time, as if their two quests could be done today.
+  - Band of the Better Half: nobody has found it yet.
+  - Abyssal War Beads: the Abyssal Council of Silithus is not open.
+  - Test items left in the game's data.
+  - Items that exist but have no known time or price are still listed.
+
 ## 1.0.6
 
 - **The Tier 0.5 armor now has a time estimate**, for every class: The Five Thunders, Feralheart, Heroism, Darkmantle... and Falrin's rewards (Beads of Ogre Might). These items were listed as "without a time estimate". The time counts what is left of the quest chain: the Tier 0 pieces you don't have, the materials, the gold to pay, the dungeons and the other quests.

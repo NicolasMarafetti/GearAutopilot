@@ -653,6 +653,62 @@ local function RowsFor(piece)
 end
 
 ---------------------------------------------------------------------------
+-- L'enchantement perdu avec l'objet remplacé
+---------------------------------------------------------------------------
+
+-- Changer un objet enchanté fait perdre son enchantement. Le moins coûteux des
+-- deux choix est compté pour chaque objet :
+--   - redo : le temps et l'or pour en remettre un au moins aussi bon ;
+--   - lost : les points perdus, s'il vaut mieux s'en passer.
+-- Un objet de l'équipement final est toujours enchanté : toujours redo.
+function Enchants.Replace(candidates, destination, options)
+    Reset()
+    if not spec or not shared.GoldPerHour() then
+        return
+    end
+    local final = {}
+    for _, line in ipairs(destination.rows) do
+        if line.cand then
+            final[line.cand] = true
+        end
+    end
+    for _, cand in ipairs(candidates) do
+        shared.Pause()
+        local old = 0
+        for i = 1, 2 do
+            local link = cand.baseLinks[i]
+            if link and select(2, Bare(link)) then
+                local _, slotKey = RowsFor({ link = link })
+                old = old + (slotKey and Applied(link, slotKey) or 0)
+            end
+        end
+        if old > MIN_GAIN then
+            local rows, best = RowsFor({ cand = cand, link = cand.targetLink }), nil
+            for _, option in ipairs(rows) do
+                if option.points >= old - MIN_GAIN and (not best or option.cost.hours < best.cost.hours) then
+                    best = option
+                end
+            end
+            best = best or rows[1]
+            local hours, lost = options[cand].hours, old
+            if best then
+                local missing = math.max(0, old - best.points)
+                if final[cand] or (cand.gain - missing) / (hours + best.cost.hours) >= (cand.gain - old) / hours then
+                    cand.redo, lost = { hours = best.cost.hours, copper = best.cost.copper }, missing
+                end
+            end
+            if not final[cand] and lost > 0 then
+                cand.lost = lost
+                for slotName, score in pairs(cand.scores) do
+                    cand.scores[slotName] = score - lost
+                end
+                cand.gain, cand.rawGain = cand.gain - lost, cand.rawGain - lost
+            end
+        end
+    end
+end
+
+---------------------------------------------------------------------------
 -- La place dans le chemin
 ---------------------------------------------------------------------------
 
@@ -770,6 +826,16 @@ function Enchants.Insert(path, segments, score)
                 break
             end
             out[#out + 1] = BuildStep(bestSegment, best)
+            -- L'étape qui donne l'objet annonce ce qu'il faudra dépenser ensuite.
+            local giver = bestSegment.piece.cand and path[bestSegment.after]
+            if giver then
+                local itemId = bestSegment.piece.cand.entry.itemId
+                giver.follow = giver.follow or {}
+                local follow = giver.follow[itemId] or { names = {}, copper = 0 }
+                follow.names[#follow.names + 1] = Enchants.ShortName(best.row)
+                follow.copper = follow.copper + best.cost.copper
+                giver.follow[itemId] = follow
+            end
             score = score + best.points - bestSegment.points
             bestSegment.points, bestSegment.old = best.points, best.row
             clock = clock + best.cost.hours

@@ -1842,7 +1842,8 @@ end
 end
 
 -- Toutes les façons d'avoir un objet. Une par donjon, plus l'achat s'il se
--- vend. Une liste vide : sans estimation. nil : hors de portée (rang JcJ).
+-- vend. Une liste vide : sans estimation. nil : hors de portée (rang JcJ, ou
+-- pas encore dans le jeu).
 local function WaysFor(entry)
     local ways = {}
     local function add(way)
@@ -1858,6 +1859,9 @@ local function WaysFor(entry)
     if owned then
         add(owned)
         return ways
+    end
+    if ns.QuestRules.NotYet(entry, source) then
+        return nil
     end
     local guide = GuideFor(entry)
     if guide then
@@ -2260,6 +2264,7 @@ local function Refine(cand)
         for slotName, quick in pairs(cand.scores) do
             local score = core.Score(cand.targetLink, slotName)
             if score > 0 then
+                score = score - (cand.lost or 0)
                 cand.scores[slotName] = score
                 cand.refined = true
                 changed = changed or math.abs(score - quick) > 0.001
@@ -2383,7 +2388,14 @@ local function CandOn(cand, worn)
     return shown
 end
 
+-- Le temps pour remettre un enchantement comme celui de l'objet remplacé
+-- (Enchants.Replace).
+local function RedoHours(cand)
+    return cand.redo and cand.redo.hours or 0
+end
+
 -- Les objets d'un donjon qui rapportent encore, une seule récompense par quête.
+-- Et, par run, le temps à prévoir pour les enchanter à nouveau.
 local function RunItems(run, worn, quests)
     local items, best = {}, {}
     for _, item in ipairs(run.items) do
@@ -2392,7 +2404,8 @@ local function RunItems(run, worn, quests)
         if gain > MIN_GAIN and not (quest and quests[quest]) then
             local chance = item.way.chance * item.way.share
             -- Des quêtes à faire avant : la récompense compte sur tout ce temps.
-            local row = { item = item, chance = chance, points = gain * chance * run.hours / (run.hours + item.way.before) }
+            local part = chance * run.hours / (run.hours + item.way.before)
+            local row = { item = item, chance = chance, points = gain * part, redo = RedoHours(item.cand) * part }
             if quest and best[quest] then
                 if gain > best[quest].gain then
                     items[best[quest].index] = row
@@ -2406,23 +2419,23 @@ local function RunItems(run, worn, quests)
             end
         end
     end
-    local points = 0
+    local points, redo = 0, 0
     for _, row in ipairs(items) do
-        points = points + row.points
+        points, redo = points + row.points, redo + row.redo
     end
-    return items, points
+    return items, points, redo
 end
 
 local function RateOn(activity, worn, quests)
     if activity.kind == "run" then
-        local _, points = RunItems(activity, worn, quests)
-        return points / activity.hours
+        local _, points, redo = RunItems(activity, worn, quests)
+        return points / (activity.hours + redo)
     end
     local gain = GainOn(activity.items[1].cand, worn)
     if gain <= MIN_GAIN or activity.way.quest and quests[activity.way.quest] then
         return 0
     end
-    return gain / activity.hours
+    return gain / (activity.hours + RedoHours(activity.items[1].cand))
 end
 
 local function BuildStep(activity, worn, quests)
@@ -2432,7 +2445,7 @@ local function BuildStep(activity, worn, quests)
     end
     step.worn, step.items = CopyWorn(worn), {}
     if activity.kind == "run" then
-        local items, points = RunItems(activity, worn, quests)
+        local items, points, redo = RunItems(activity, worn, quests)
         for i, row in ipairs(items) do
             step.items[i] = { cand = CandOn(row.item.cand, worn), way = row.item.way, chance = row.chance, points = row.points }
         end
@@ -2442,11 +2455,11 @@ local function BuildStep(activity, worn, quests)
             end
             return Hours.ItemKey(a.cand.entry) < Hours.ItemKey(b.cand.entry)
         end)
-        step.points, step.rate = points, points / activity.hours
+        step.points, step.rate = points, points / (activity.hours + redo)
     else
         local cand = CandOn(activity.items[1].cand, worn)
         step.items[1] = { cand = cand, way = activity.way }
-        step.rate = cand.gain / activity.hours
+        step.rate = cand.gain / (activity.hours + RedoHours(cand))
     end
     return step
 end
@@ -2595,7 +2608,7 @@ local function BuildSpots(start, options)
         end
         -- Un objet moins bon et plus long qu'un autre ne sert jamais.
         local function Ready(row)
-            return row.option.hours + (row.option.cand.unlock or 0)
+            return row.option.hours + RedoHours(row.option.cand) + (row.option.cand.unlock or 0)
         end
         table.sort(spot.list, function(a, b)
             if Ready(a) ~= Ready(b) then
@@ -2656,6 +2669,19 @@ local function HoursWith(option, gold)
     return math.max(MIN_HOURS, option.hours - used / COPPER_PER_GOLD / perHour), used
 end
 
+-- De même pour l'enchantement à remettre sur l'objet.
+local function RedoWith(option, gold)
+    local redo = option.cand.redo
+    if not redo then
+        return 0, 0
+    end
+    local used = settings.gold and math.min(redo.copper, gold) or 0
+    if used <= 0 then
+        return redo.hours, 0
+    end
+    return math.max(0, redo.hours - used / COPPER_PER_GOLD / settings.gold), used
+end
+
 -- Les points de l'équipement à ce moment du chemin.
 local function ScoreAt(plan, time)
     if plan.scoreAt[time] then
@@ -2676,7 +2702,7 @@ end
 -- Quand on commence à chercher l'objet : les activités plus rentables passent
 -- avant lui, et il faut avoir le niveau.
 local function TurnOf(option, gain, plan)
-    local rate = math.max(gain / option.hours, plan.rates[option.activity] or 0)
+    local rate = math.max(gain / (option.hours + RedoHours(option.cand)), plan.rates[option.activity] or 0)
     local turn = 0
     for _, step in ipairs(plan.steps) do
         if step.rate > rate and step.activity ~= option.activity then
@@ -2720,7 +2746,7 @@ local function BestChain(spot, index, gold, plan, busy)
     local finalTurn = TurnOf(spot.final, finalGain, plan)
     for _, row in ipairs(spot.list) do
         row.turn = TurnOf(row.option, row.value - spot.base, plan)
-        row.cost = StepCost(row.option, index, plan)
+        row.cost = StepCost(row.option, index, plan) + RedoHours(row.option.cand)
     end
     local function Try(chain)
         local left, net, spent = gold, 0, 0
@@ -2729,9 +2755,10 @@ local function BestChain(spot, index, gold, plan, busy)
             local row = chain[i]
             local option = row and row.option or spot.final
             local own, used = HoursWith(option, left)
-            left, spent = left - used, spent + used
+            local redo, paid = RedoWith(option, left - used)
+            left, spent = left - used - paid, spent + used + paid
             local value = row and row.value - spot.base or finalGain
-            local at = (row and row.turn or finalTurn) + WaitFor(option, own)
+            local at = (row and row.turn or finalTurn) + WaitFor(option, own) + redo
             if before then
                 if at <= before then
                     -- L'objet suivant arrive avant : cette étape ne sert pas.
@@ -2812,11 +2839,12 @@ local function ChooseSteps(activities, start, options, score)
             end
         end
         WalkPath(activities, start, wanted, function(activity, rate, taken, worn)
-            local hours, gain = 0, 0
+            local hours, gain, redo = 0, 0, 0
             for _, want in ipairs(taken) do
                 local i = spotOf[want.cand]
                 local own, used = HoursWith(want, left[i])
-                left[i] = left[i] - used
+                local more, paid = RedoWith(want, left[i] - used)
+                left[i], redo = left[i] - used - paid, redo + more
                 hours = math.max(hours, own)
                 if activity.kind == "run" then
                     plan.runs[activity] = plan.runs[activity] or {}
@@ -2824,6 +2852,7 @@ local function ChooseSteps(activities, start, options, score)
                 end
                 gain = gain + GainOn(want.cand, worn)
             end
+            hours = hours + redo
             plan.steps[#plan.steps + 1] = { activity = activity, rate = rate, hours = hours, gain = gain }
             plan.rates[activity] = rate
             return hours
@@ -3106,13 +3135,17 @@ function Hours.Evaluate()
         end
     end
     local destination = Destination(reachable, worn, options)
+    -- Après la destination : elle compare les objets seuls.
+    if ns.Enchants then
+        ns.Enchants.Replace(reachable, destination, options)
+    end
     -- La part de chaque objet dans les points d'un donjon.
     for _, run in pairs(runs) do
         local _, points = RunItems(run, worn, {})
         for _, item in ipairs(run.items) do
             local option = options[item.cand]
             if option.activity == run and points > 0 then
-                option.part = math.min(1, item.cand.gain * item.way.chance * item.way.share / points)
+                option.part = math.min(1, math.max(0, item.cand.gain) * item.way.chance * item.way.share / points)
             end
         end
     end
@@ -3192,7 +3225,7 @@ function Hours.BetterItems(activity)
     for _, other in ipairs(Hours.bySlot and Hours.bySlot[cand.listSlot] or {}) do
         local key = Hours.ItemKey(other.cand.entry)
         local gain = GainOn(other.cand, activity.worn)
-        if key ~= own and gain > cand.gain and gain / other.hours < activity.rate
+        if key ~= own and gain > cand.gain and gain / (other.hours + RedoHours(other.cand)) < activity.rate
             and (not best[key] or other.hours < best[key].hours) then
             best[key] = { cand = other.cand, gain = gain, hours = other.hours }
         end

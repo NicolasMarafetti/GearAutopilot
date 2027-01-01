@@ -873,9 +873,13 @@ local function OwnedCount(itemId)
     return tonumber(Known((Safe(count, itemId, true)))) or 0
 end
 
-local function Honor()
-    local info = C_CurrencyInfo and Safe(C_CurrencyInfo.GetCurrencyInfo, HONOR_CURRENCY)
+local function CurrencyCount(id)
+    local info = C_CurrencyInfo and Safe(C_CurrencyInfo.GetCurrencyInfo, id)
     return type(info) == "table" and tonumber(Known(info.quantity)) or 0
+end
+
+local function Honor()
+    return CurrencyCount(HONOR_CURRENCY)
 end
 
 -- Mesure de tes matchs : de l'entrée en file à la sortie.
@@ -1330,7 +1334,46 @@ local function RankNeeded(entry, fact)
     return type(label) == "string" and tonumber(label:match("Rank (%d+)")) or nil
 end
 
--- Le plan d'un achat : réputation, marques, honneur et or. Ce qui se gagne
+-- Les réaux de Terremine ternis. C'est une monnaie : dans les prix de GearQuest,
+-- 3469 est son numéro, pas celui d'un objet (l'objet 3469 est une paire de
+-- bottes en vente à l'hôtel des ventes).
+local REAL_CURRENCY = 3469
+-- Ce que donnent les boss de chaque donjon, une fois par jour. Guide de Method
+-- du 16 décembre 2026 ; Dungeon Journal a les mêmes valeurs pour les boss qui
+-- en donnent 2 ou 3. Blackrock Depths : les boss confirmés seulement.
+local REALS = {
+    ["Scholomance"] = 13, ["Blackrock Depths"] = 11, ["Lower Blackrock Spire"] = 10, ["Shaper's Terrace"] = 10,
+    ["Stratholme: Living"] = 8, ["Stratholme: Undead"] = 7, ["Blackmaw Hold"] = 7, ["Upper Blackrock Spire"] = 6,
+    ["Sunken Temple"] = 6, ["Dire Maul: East"] = 5, ["Dire Maul: West"] = 5, ["Dire Maul: North"] = 3,
+}
+
+-- Réaux par heure, et les donjons à faire. Chacun ne compte qu'une fois par
+-- jour : les plus rentables d'abord, jusqu'à remplir une journée de jeu.
+local function RealRate()
+    local list = {}
+    for key, count in pairs(REALS) do
+        list[#list + 1] = { key = key, count = count, hours = (Hours.RunHours(key)) }
+    end
+    table.sort(list, function(a, b)
+        local rateA, rateB = a.count / a.hours, b.count / b.hours
+        if rateA ~= rateB then
+            return rateA > rateB
+        end
+        return a.key < b.key
+    end)
+    local day = Hours.Options().week / 7
+    local total, hours, dungeons = 0, 0, {}
+    for _, row in ipairs(list) do
+        if hours >= day and #dungeons > 0 then
+            break
+        end
+        total, hours = total + row.count, hours + row.hours
+        dungeons[#dungeons + 1] = row
+    end
+    return total / hours, dungeons
+end
+
+-- Le plan d'un achat : réputation, marques, honneur, réaux et or. Ce qui se gagne
 -- dans le même champ de bataille se gagne en même temps.
 -- Renvoie steps, heures, or manquant (true si l'or par heure manque), mesuré.
 local function PurchasePlan(cost, needs)
@@ -1379,6 +1422,12 @@ local function PurchasePlan(cost, needs)
         steps[#steps + 1] = { kind = "honor", bg = key, honor = cost.honor, hours = honorLeft / rate,
             bonus = Hours.BonusBG() == key }
     end
+    if cost.reals > 0 then
+        local missing = math.max(0, cost.reals - CurrencyCount(REAL_CURRENCY))
+        local rate, dungeons = RealRate()
+        hours = hours + missing / rate
+        steps[#steps + 1] = { kind = "reals", count = cost.reals, missing = missing, dungeons = dungeons, hours = missing / rate }
+    end
     if cost.copper > 0 then
         local gold = GoldPerHour()
         if not gold then
@@ -1391,7 +1440,7 @@ local function PurchasePlan(cost, needs)
     return steps, math.max(hours, MIN_HOURS), false, measured
 end
 
--- Le prix d'un vendeur : or, honneur, marques. nil si une monnaie n'a pas de
+-- Le prix d'un vendeur : or, honneur, marques, réaux. nil si une monnaie n'a pas de
 -- règle.
 local function VendorCost(itemId, depth)
     local data = _G.GearQuest and _G.GearQuest.Data
@@ -1399,11 +1448,13 @@ local function VendorCost(itemId, depth)
     if type(row) ~= "table" then
         return nil
     end
-    local cost = { copper = tonumber(row.copper) or 0, honor = tonumber(row.honor) or 0, marks = {} }
+    local cost = { copper = tonumber(row.copper) or 0, honor = tonumber(row.honor) or 0, reals = 0, marks = {} }
     for _, token in ipairs(type(row.tokens) == "table" and row.tokens or {}) do
         local count, id = tonumber(token[1]) or 0, tonumber(token[3])
         if MARK_BG[id] then
             cost.marks[MARK_BG[id]] = (cost.marks[MARK_BG[id]] or 0) + count
+        elseif id == REAL_CURRENCY then
+            cost.reals = cost.reals + count
         else
             local missing = id and math.max(0, count - OwnedCount(id)) or count
             local price = missing > 0 and id and MarketPrice(id)
@@ -1421,6 +1472,7 @@ local function VendorCost(itemId, depth)
             return nil
         end
         cost.copper, cost.honor = cost.copper + base.copper, cost.honor + base.honor
+        cost.reals = cost.reals + base.reals
         for key, count in pairs(base.marks) do
             cost.marks[key] = (cost.marks[key] or 0) + count
         end
@@ -1428,7 +1480,7 @@ local function VendorCost(itemId, depth)
     return cost
 end
 
-local NO_COST = { copper = 0, honor = 0, marks = {} }
+local NO_COST = { copper = 0, honor = 0, reals = 0, marks = {} }
 
 -- Acheter à l'hôtel des ventes. Renvoie une « façon » d'avoir l'objet, ou nil.
 -- Deuxième retour : true si on sait qu'il n'est pas en vente.
@@ -1851,7 +1903,7 @@ local function WaysFor(entry)
             local pvp, rep, weeks = false, false, nil
             for _, step in ipairs(steps) do
                 pvp = pvp or step.kind == "battleground" or step.kind == "honor"
-                rep = rep or step.kind == "reputation"
+                rep = rep or step.kind == "reputation" or step.kind == "reals"
                 weeks = weeks or (step.need and step.need.weeks)
             end
             add({

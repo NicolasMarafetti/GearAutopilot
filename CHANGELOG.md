@@ -1,5 +1,10 @@
 # Gear Autopilot
 
+## 1.0.4
+
+- **Items sold for Tarnished Undermine Reals no longer show a made-up gold price.** Howler's Furs costs 75 Reals at Pix Xizzix, but Gear Autopilot showed 15 gold and 22 minutes: it mistook the currency for an item with the same number, sold at the auction house. This changes about 35 belts, cloaks, rings, trinkets and relics. The window now shows the price in Reals, how many you are missing, the best dungeons to collect them, and a realistic time: each boss gives Reals once a day, so it counts your own run durations and the hours you play per week.
+- Plain stats ("Improves your chance to hit by 1%") are no longer listed as a "special effect not counted in the points". They were always counted, on their own line.
+
 ## 1.0.3
 
 - Bonus damage that only works in some areas ("In Snowy areas, also deals an additional 1 to 167 Fire damage") is no longer counted all the time. This only changes Yjn'raathma, Sword of the Still Wind: its effect was worth twice too much.

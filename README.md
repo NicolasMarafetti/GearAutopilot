@@ -43,6 +43,7 @@ GearQuest Forever tells you the best items for each slot. Gear Autopilot goes on
 | Enchantment, armor kit, arcanum | the price of the materials you don't have ÷ your gold per hour, plus the time to gather what can't be bought and the quest of an arcanum. The enchanter's tip counts for 20 % of the price of the materials |
 | Reputation | the points you still need ÷ an average per hour for each faction |
 | PvP vendor | marks in the battleground asked, then honor in the one that gives the most this week |
+| Tarnished Undermine Reals vendor (Booty Bay) | Reals still missing, from the best dungeons for you, each once a day |
 | Quest outside dungeons | 15 min per quest left in the chain |
 | Dungeon quest | the reward counts in full for its dungeon |
 | Rare monster outside | one kill per hour ÷ drop chance |

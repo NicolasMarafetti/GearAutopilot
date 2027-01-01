@@ -80,7 +80,7 @@ function Window.Kind(activity)
         return KIND.craft
     elseif StepOf(activity, "reputation") then
         return KIND.reputation
-    elseif StepOf(activity, "gold") then
+    elseif StepOf(activity, "gold", "reals") then
         return KIND.vendor
     end
     return KIND.purchase
@@ -210,6 +210,11 @@ local function KeyFact(activity)
     if step then
         return L["HONOR"], tostring(step.honor), L["left to win"]
     end
+    step = StepOf(activity, "reals")
+    if step then
+        return L["COST"], L["%d Reals"]:format(step.count), step.missing <= 0 and L["you have them"] or L["%s missing"]:format(step.missing),
+            step.missing <= 0 and Color.good or Color.bad
+    end
     step = StepOf(activity, "reputation")
     if step then
         return L["REPUTATION"], tostring(step.need.missing), L["points to go"]
@@ -269,7 +274,7 @@ local function AddSteps(blocks, activity, path)
         end
         -- Le marchand, une fois l'or, la réputation ou les marques réunis.
         local entry = activity.items[1].cand.entry
-        if entry.sourceType == "vendor" and not StepOf(activity, "equip") and StepOf(activity, "gold", "reputation", "battleground", "honor") and Seller(entry) then
+        if entry.sourceType == "vendor" and not StepOf(activity, "equip") and StepOf(activity, "gold", "reputation", "battleground", "honor", "reals") and Seller(entry) then
             Step(L["Buy it from %s"]:format(Seller(entry)))
         end
     end
@@ -468,8 +473,11 @@ local function AddDetails(blocks, activity, path, journal)
     end
     if type(entry.proc) == "string" and entry.proc ~= "" then
         local points = view.ProcPart(activity)
-        notes[#notes + 1] = (points and L["Special effect, estimated at %s pts:"]:format(core.FormatNumber(points))
-            or L["Special effect not counted in the points:"]) .. "\n" .. core.TL(entry.proc)
+        -- Une stat ordinaire (« Improves your chance to hit by 1% ») est déjà
+        -- dans les points, à sa ligne.
+        local special = ns.SpecialText(entry.proc) or points and entry.proc
+        notes[#notes + 1] = special and (points and L["Special effect, estimated at %s pts:"]:format(core.FormatNumber(points))
+            or L["Special effect not counted in the points:"]) .. "\n" .. core.TL(special) or nil
     end
     if blocks.unknown then
         notes[#notes + 1] = L["Stats not counted in the points (unknown to Gear Autopilot): %s. Click the speech bubble at the top of the window to tell the author."]

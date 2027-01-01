@@ -132,6 +132,17 @@ local function StepText(step)
             L["None at the auction house: this is the price of its materials."]
     elseif step.kind == "gold" then
         return L["Earn %s for the vendor"]:format(UI.Gold(step.copper))
+    elseif step.kind == "reals" then
+        if step.missing <= 0 then
+            return L["You have the %d Tarnished Undermine Reals"]:format(step.count)
+        end
+        local names = {}
+        for i = 1, math.min(4, #step.dungeons) do
+            local row = step.dungeons[i]
+            names[i] = L["%s (%d)"]:format(Hours.InstanceName(row.key), row.count)
+        end
+        return L["Collect %d Tarnished Undermine Reals (%d to go)"]:format(step.count, step.missing),
+            L["From dungeon bosses, once a day each. Best for you: %s."]:format(table.concat(names, ", "))
     elseif step.kind == "reputation" then
         local tip = step.need.known.how
         return ReputationText(step.need), tip and L[tip] or nil

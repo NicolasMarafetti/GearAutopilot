@@ -3,7 +3,7 @@
 ## Notes: Your fastest path to your best gear: purchases, enchants, dungeons, PvP and quests, ranked by points per hour.
 ## Notes-frFR: Le chemin le plus rapide vers ton meilleur équipement : achats, enchantements, donjons, JcJ et quêtes, classés par points par heure.
 ## Author: AgouhaForever
-## Version: 1.0.3
+## Version: 1.0.4
 ## IconTexture: Interface\AddOns\GearAutopilot\Logo
 ## Dependencies: GearQuestForever
 ## OptionalDeps: LibStub, LibDataBroker-1.1, LibDBIcon-1.0, QuestieDB, Questie, TomTom, ForeverDungeonJournal, AtlasLootClassic, TradeSkillMaster

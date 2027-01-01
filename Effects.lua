@@ -174,3 +174,35 @@ function ns.EffectDps(text, dps, speed)
     end
     return total, notHits or false
 end
+
+-- Les stats ordinaires que GearQuest range avec les effets spéciaux. Son
+-- catalogue de stats les a aussi : elles sont déjà comptées, à leur ligne.
+local STAT_LINES = {
+    "^Equip: Increases damage and healing done by magical spells and effects by up to [%d%.]+%s*$",
+    "^Equip: Improves your chance to get a critical strike by [%d%.]+%%%.?%s*$",
+    "^Equip: Improves your chance to get a Critical Strike with Melee and Ranged attacks by [%d%.]+%%%.?%s*$",
+    "^Equip: Improves your chance to get a Critical Strike with Spells by [%d%.]+%%%.?%s*$",
+    "^Equip: Improves your chance to hit by [%d%.]+%%%.?%s*$",
+    "^Equip: Improves your chance to hit with ranged weapons by [%d%.]+%%%.?%s*$",
+    "^Equip: Increases your chance to Dodge an attack by [%d%.]+%%%.?%s*$",
+    "^Equip: Increases your chance to Parry an attack by [%d%.]+%%%.?%s*$",
+    "^Equip: Increases your chance to Block attacks with a shield by [%d%.]+%%%.?%s*$",
+    "^Equip: Reduces chance to be Dodged or Parried by [%d%.]+%%%.?%s*$",
+}
+
+-- Le texte d'un passif sans ses stats ordinaires, ou nil s'il ne reste rien.
+function ns.SpecialText(text)
+    local marked = text:gsub("Equip: ", "\1%0"):gsub("Use: ", "\1%0"):gsub("Chance on hit: ", "\1%0")
+    local kept = {}
+    for part in marked:gmatch("[^\1]+") do
+        local stat = false
+        for _, pattern in ipairs(STAT_LINES) do
+            stat = stat or part:find(pattern) ~= nil
+        end
+        part = part:match("^%s*(.-)%s*$")
+        if not stat and part ~= "" then
+            kept[#kept + 1] = part
+        end
+    end
+    return #kept > 0 and table.concat(kept, " ") or nil
+end

@@ -562,6 +562,7 @@ translations.frFR = {
     ["The real duration of your dungeons, and their wings."] = "La durée réelle de tes donjons, et leurs ailes.",
     ["The steps of quest chains, and rare bosses."] = "Les étapes des suites de quêtes, et les boss rares.",
     ["The arrow that leads you to each step."] = "La flèche qui te mène à chaque étape.",
+    ["Your GearScore. Without it, raids are suggested even if your gear is too weak."] = "Ton GearScore. Sans lui, les raids sont proposés même si ton équipement est trop faible.",
 }
 
 -- Même choix de langue que GearQuest (Locales/Locale.lua de GearQuest).

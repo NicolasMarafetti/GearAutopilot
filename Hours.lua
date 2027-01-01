@@ -157,11 +157,14 @@ end
 ---------------------------------------------------------------------------
 
 -- Les noms sont ceux de Dungeon Journal, ailes comprises. Les raids : durée
--- (minutes) et part du butin (1 joueur intéressé sur 3, 5 ou 10).
+-- (minutes) et part du butin (1 joueur intéressé sur 3, 5 ou 10). gearScore : pas
+-- proposé avant ce score. Le jeu n'en demande aucun : 750 est le conseil d'une
+-- étude de Timesaver (décembre 2026) pour un premier raid. Onyxia, un seul boss,
+-- est plus accessible : 700, le score médian avant tout raid.
 local RAIDS = {
-    ["Barrow Deeps"] = { minutes = 180, share = 1 / 3 },
-    ["Hyjal Summit"] = { minutes = 180, share = 1 / 5 },
-    ["Onyxia's Lair"] = { minutes = 60, share = 1 / 10 },
+    ["Barrow Deeps"] = { minutes = 180, share = 1 / 3, gearScore = 750 },
+    ["Hyjal Summit"] = { minutes = 180, share = 1 / 5, gearScore = 750 },
+    ["Onyxia's Lair"] = { minutes = 60, share = 1 / 10, gearScore = 700 },
 }
 
 -- GearQuest range toutes les ailes sous un seul nom.
@@ -411,6 +414,121 @@ local function RaidDone(key)
         end
     end
     return false
+end
+
+---------------------------------------------------------------------------
+-- Le GearScore du joueur, donné par l'add-on GearScore Forever (optionnel). Il
+-- n'a pas de fonction pour les autres add-ons : on lit la ligne qu'il ajoute à
+-- l'info-bulle du joueur, ouverte et refermée avant que l'écran soit dessiné.
+---------------------------------------------------------------------------
+
+do
+local ADDON = "Gearscore_Forever"
+-- late : l'info-bulle servait au joueur, le score est à relire.
+local score, late, reading, hooked
+
+local function Installed()
+    local loaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or _G.IsAddOnLoaded
+    return type(loaded) == "function" and Safe(loaded, ADDON) and true or false
+end
+
+local function ReadScore()
+    local tooltip = GameTooltip
+    if tooltip:IsShown() then
+        late = true
+        return
+    end
+    late, reading = false, true
+    -- La ligne peut être décochée dans ses options : remise juste pour lire.
+    local db = _G.GearscoreForeverDB
+    local shown = type(db) == "table" and db.showUnitTooltip
+    if shown == false then
+        db.showUnitTooltip = true
+    end
+    tooltip:SetOwner(UIParent, "ANCHOR_NONE")
+    pcall(tooltip.SetUnit, tooltip, "player")
+    local line = tooltip.gsfScoreLine and _G["GameTooltipTextLeft" .. tooltip.gsfScoreLine]
+    local text = line and Known(line:GetText())
+    tooltip:Hide()
+    if shown == false then
+        db.showUnitTooltip = false
+    end
+    reading = false
+    score = type(text) == "string" and tonumber(text:match("GearScore%s*:%s*(%d+)")) or score
+end
+
+local function Open(raid)
+    return not raid.gearScore or not Installed() or score ~= nil and score >= raid.gearScore
+end
+
+-- Lu une fois par calcul. Sans GearScore Forever, aucun raid n'est fermé.
+local closed = {}
+function Hours.ReadGearScore()
+    Hours.scoreMissing = false
+    if Installed() then
+        if not hooked then
+            hooked = true
+            GameTooltip:HookScript("OnHide", function()
+                if not late or reading then
+                    return
+                end
+                C_Timer.After(0, function()
+                    if not late then
+                        return
+                    end
+                    ReadScore()
+                    for key, raid in pairs(RAIDS) do
+                        if Open(raid) == (closed[key] or false) then
+                            core.Refresh()
+                            return
+                        end
+                    end
+                end)
+            end)
+        end
+        ReadScore()
+        -- Un objet porté pas encore chargé manque au total : à refaire.
+        for slot = 1, 18 do
+            local itemId = GetInventoryItemID("player", slot)
+            if itemId and not core.IsCached(itemId) then
+                Hours.scoreMissing = true
+            end
+        end
+    end
+    closed = {}
+    for key, raid in pairs(RAIDS) do
+        closed[key] = not Open(raid) or nil
+    end
+end
+
+-- Les façons d'avoir un objet, sans celles qui passent par un raid fermé.
+-- « locked » : il en existe une, l'objet n'est donc pas « sans estimation ».
+function Hours.OpenWays(ways)
+    if not ways or not next(closed) then
+        return ways
+    end
+    local open, locked = {}, false
+    for _, way in ipairs(ways) do
+        local shut = way.kind == "run" and closed[way.key]
+        for key in pairs(way.instances or {}) do
+            shut = shut or closed[key]
+        end
+        -- Une réputation qui se gagne dans le raid.
+        for _, step in ipairs(way.steps or {}) do
+            local known = step.need and step.need.known
+            shut = shut or known and known.raid and closed[known.raid]
+        end
+        if shut then
+            locked = true
+        else
+            open[#open + 1] = way
+        end
+    end
+    if locked then
+        open[#open + 1] = { kind = "locked" }
+    end
+    return open
+end
 end
 
 ---------------------------------------------------------------------------
@@ -1006,7 +1124,7 @@ local REPUTATION = {
     ["Cenarion Circle"] = { id = 609, rate = 500, cap = 9000, how = "Do the quests of Cenarion Hold first (about 5,500 points), then bring back Silithyst and kill Twilight cultists." },
     ["Thorium Brotherhood"] = { id = 59, rate = 3000, cap = 9000, how = "At Thorium Point, turn in Incendosaur Scales until Friendly, then Dark Iron Residue." },
     ["Everlook"] = { id = 577, rate = 300, cap = 9000, how = "Kill the monsters that give reputation with Ratchet or Gadgetzan." },
-    ["The Watchers"] = { rate = 3500 / 3, week = 3500, how = "Kill the first five bosses of Barrow Deeps, once a week." },
+    ["The Watchers"] = { rate = 3500 / 3, week = 3500, raid = "Barrow Deeps", how = "Kill the first five bosses of Barrow Deeps, once a week." },
 }
 local FACTION_BY_ID = {}
 for name, row in pairs(REPUTATION) do
@@ -1906,7 +2024,8 @@ local function WaysFor(entry)
                 end
             end
             add({ kind = "run", key = plan.last, quest = plan.id or itemId, chance = plan.chance or 1,
-                share = plan.chance and Hours.Share(plan.last) or 1, known = not plan.chance, before = hours, steps = steps })
+                share = plan.chance and Hours.Share(plan.last) or 1, known = not plan.chance, before = hours, steps = steps,
+                instances = plan.instances })
         else
             add({ kind = "single", quest = plan.id or itemId, hours = math.max(hours, MIN_HOURS), reliability = "low", steps = steps })
         end
@@ -2034,7 +2153,9 @@ local function WaysFor(entry)
     end
     return ways
 end
-Hours.WaysFor = WaysFor
+function Hours.WaysFor(entry)
+    return Hours.OpenWays(WaysFor(entry))
+end
 
 ---------------------------------------------------------------------------
 -- Les objets utiles : tous ceux des listes de GearQuest qui rapportent des
@@ -3050,6 +3171,7 @@ function Hours.Evaluate()
     LoadAhead()
     Hours.progress = 0.6
     Hours.ReadBags()
+    Hours.ReadGearScore()
     local candidates, listed, worn = Hours.Candidates()
     -- Publiés à la fin seulement : la fenêtre garde l'ancien résultat pendant
     -- le calcul.
@@ -3074,7 +3196,7 @@ function Hours.Evaluate()
     Hours.progress = 0.8
     for _, cand in ipairs(candidates) do
         Pause()
-        local ways = WaysFor(cand.entry)
+        local ways = Hours.WaysFor(cand.entry)
         local known, noGold, ask = false, false, nil
         local goldRate = GoldPerHour()
         for _, way in ipairs(ways or {}) do
@@ -3106,8 +3228,9 @@ function Hours.Evaluate()
                 }
                 singles[#singles + 1] = single
                 Reach(cand, way.hours, way, single)
-            elseif way.kind == "absent" then
-                -- Pas en vente en ce moment : ni estimé, ni demandé.
+            elseif way.kind == "absent" or way.kind == "locked" then
+                -- Pas en vente en ce moment, ou raid pas encore à la portée du
+                -- joueur : ni estimé, ni demandé.
                 known = true
             elseif way.kind == "nogold" then
                 noGold = true

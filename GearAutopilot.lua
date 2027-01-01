@@ -4453,7 +4453,8 @@ end
 do
 local CURSEFORGE_URL = "https://www.curseforge.com/wow/addons/gear-autopilot/comments"
 local GITHUB_URL = "https://github.com/NicolasMarafetti/GearAutopilot/issues/new"
-local OTHER_ADDONS = { "Questie", "QuestieDB", "TomTom", "AtlasLootClassic", "ForeverDungeonJournal", "TradeSkillMaster" }
+local OTHER_ADDONS = { "Questie", "QuestieDB", "TomTom", "AtlasLootClassic", "ForeverDungeonJournal", "TradeSkillMaster",
+    "Gearscore_Forever" }
 local MAX_LUA_ERRORS = 5
 local MAX_REPORT_IN_URL = 1800
 local isAddOnLoaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
@@ -5273,7 +5274,7 @@ events:SetScript("OnEvent", function(_, event)
             ScheduleRefresh(2)
         end
     elseif event == "GET_ITEM_INFO_RECEIVED" then
-        if (state.pending or state.incomplete) and state.infoRefreshes < MAX_INFO_REFRESHES then
+        if (state.pending or state.incomplete or ns.Hours.scoreMissing) and state.infoRefreshes < MAX_INFO_REFRESHES then
             state.infoRefreshes = state.infoRefreshes + 1
             ScheduleRefresh(1.5)
         end

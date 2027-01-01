@@ -1,5 +1,12 @@
 # Gear Autopilot
 
+## 1.0.8
+
+- **Raids are no longer suggested before your gear is ready**: a GearScore of 700 for Onyxia, 750 for Barrow Deeps and Hyjal Summit. Until then, your path and your final gear are made of items you can get elsewhere. As soon as you reach the score, the raid's items come back by themselves.
+  - The game itself asks for no GearScore: these are recommended scores.
+  - The rings of The Watchers wait too, since their reputation is earned in Barrow Deeps.
+  - Your GearScore is read from [GearScore Forever](https://www.curseforge.com/wow/addons/gearscore-forever), a new optional addon, added to the list of recommended addons. Without it, raids are suggested as before.
+
 ## 1.0.7
 
 - **The cost of the enchantment is now announced with the item.** A cheap necklace could be suggested for 7 gold, followed by a 22 gold enchantment you only discovered afterwards. The item's page now says which enchantment comes next, its price, and the total.

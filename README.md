@@ -36,7 +36,7 @@ GearQuest Forever tells you the best items for each slot. Gear Autopilot goes on
 
 | Source | Time |
 |---|---|
-| Dungeon, raid | the median of your finished runs in Forever Dungeon Journal + 10 min, otherwise 60 min (20 for a Scarlet Monastery wing, 3 h for Blackrock Depths, Barrow Deeps and Hyjal Summit). Your share of the loot is 50 % in dungeons, 33 % in Barrow Deeps, 20 % in Hyjal Summit and 10 % at Onyxia. A finished raid is hidden until the reset |
+| Dungeon, raid | the median of your finished runs in Forever Dungeon Journal + 10 min, otherwise 60 min (20 for a Scarlet Monastery wing, 3 h for Blackrock Depths, Barrow Deeps and Hyjal Summit). Your share of the loot is 50 % in dungeons, 33 % in Barrow Deeps, 20 % in Hyjal Summit and 10 % at Onyxia. A finished raid is hidden until the reset. With GearScore Forever, a raid is only suggested from a GearScore of 700 (Onyxia) or 750 (Barrow Deeps, Hyjal Summit) |
 | Item in your bags or your bank | 1 min: you only have to equip it |
 | Auction house | the lowest price in TradeSkillMaster ÷ the gold you earn per hour |
 | Craft that binds when picked up, or that nobody sells | with the profession: the reputation asked by the pattern + (the price of the pattern + the materials) ÷ your gold per hour. Without it: the average sale price in your region (TradeSkillMaster) ÷ your gold per hour |
@@ -98,6 +98,7 @@ Gear Autopilot works without them, but its estimates are less precise. A window 
 | [TomTom](https://www.curseforge.com/wow/addons/tomtom) | the direction arrow (without it, the Arrow button puts a pin on the game map) |
 | [DungeonJournal](https://www.curseforge.com/wow/addons/dungeonjournal) (Forever Dungeon Journal) | the real duration of your dungeons; the DUNGEON part of the window: levels, boss, how to get in, the **Location** button (the entrance on the world map, with its pin and arrow) and the **Journal** button (opens the boss page), the **Start the quest route** button (its arrow leads you to the quests to pick up before the dungeon); the dungeon entrance for the **Arrow** and **Map** buttons when Questie does not know it |
 | [AtlasLoot Classic Forever](https://www.curseforge.com/wow/addons/atlasloot-forever) (with its Dungeons and Raids module) | boss drop chances, after the boss name and below the description (needs QuestieDB too, to know which creatures drop the item) |
+| [GearScore Forever](https://www.curseforge.com/wow/addons/gearscore-forever) | your GearScore: Onyxia is not suggested below 700, Barrow Deeps and Hyjal Summit below 750 (without this addon, raids are suggested whatever your gear) |
 
 ## Feedback
 
@@ -114,4 +115,4 @@ Made for WoW: Forever.
 
 Un bug, une idée ? Clique sur la **bulle** en haut de la fenêtre : un lien à coller dans ton navigateur et un rapport déjà écrit.
 
-Seul GearQuest Forever est obligatoire. Add-ons recommandés (optionnels) : TradeSkillMaster pour les prix, Questie (avec QuestieDB) et TomTom pour le guide des suites de quêtes (qui voir, où aller, flèche et carte), Forever Dungeon Journal pour les donjons (durée réelle, niveaux, boss, boutons **Lieu** pour l'entrée sur la carte et **Journal** pour ouvrir la page du boss, **Lancer la route des quêtes** pour aller prendre les quêtes du donjon), AtlasLoot Classic Forever pour les chances de drop des boss.
+Seul GearQuest Forever est obligatoire. Add-ons recommandés (optionnels) : TradeSkillMaster pour les prix, Questie (avec QuestieDB) et TomTom pour le guide des suites de quêtes (qui voir, où aller, flèche et carte), Forever Dungeon Journal pour les donjons (durée réelle, niveaux, boss, boutons **Lieu** pour l'entrée sur la carte et **Journal** pour ouvrir la page du boss, **Lancer la route des quêtes** pour aller prendre les quêtes du donjon), AtlasLoot Classic Forever pour les chances de drop des boss, GearScore Forever pour ne proposer les raids qu'avec un GearScore suffisant (700 pour Onyxia, 750 pour Barrow Deeps et Hyjal Summit).

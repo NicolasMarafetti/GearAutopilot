@@ -27,6 +27,9 @@ local LIST = {
     { key = "tomtom", name = "TomTom", folders = { "TomTom" },
         url = "https://www.curseforge.com/wow/addons/tomtom",
         help = "The arrow that leads you to each step." },
+    { key = "gearscore", name = "GearScore Forever", folders = { "Gearscore_Forever" },
+        url = "https://www.curseforge.com/wow/addons/gearscore-forever",
+        help = "Your GearScore. Without it, raids are suggested even if your gear is too weak." },
 }
 Recommended.LIST = LIST
 
